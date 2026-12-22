@@ -350,7 +350,11 @@ async function setupWebhook(t, options) {
   const ctx = await setup(options)
   t.after(ctx.close)
   ctx.refreshed = []
-  ctx.collector.refreshRepo = async (name) => ctx.refreshed.push(name)
+  ctx.withSteps = []
+  ctx.collector.refreshRepo = async (name, now, options) => {
+    ctx.refreshed.push(name)
+    ctx.withSteps.push(options?.withSteps)
+  }
   return ctx
 }
 
@@ -377,6 +381,27 @@ test('a signed delivery refreshes only that repo', async (t) => {
     assert.equal((await postWebhook(base, issueDelivery, { 'X-GitHub-Event': name, 'X-Hub-Signature-256': signature(issueDelivery) })).status, 202)
   }
   assert.deepEqual(refreshed, ['SebastiaanvanOorschot/HobbyHub'])
+})
+
+test('only a pull request delivery also reads the repos whose current step is in it', async (t) => {
+  const { base, refreshed, withSteps } = await setupWebhook(t)
+  for (const name of ['pull_request', 'issues', 'issue_comment', 'pull_request_review', 'workflow_run']) {
+    assert.equal((await postWebhook(base, issueDelivery, { 'X-GitHub-Event': name, 'X-Hub-Signature-256': signature(issueDelivery) })).status, 202)
+  }
+  assert.equal(refreshed.length, 5)
+  assert.deepEqual(withSteps, [true, false, false, false, false])
+})
+
+test('only a pull request opened, reopened or closed also reads the linked repos', async (t) => {
+  const { base, refreshed, withSteps } = await setupWebhook(t)
+  const actions = ['synchronize', 'closed', 'edited', 'reopened', 'labeled', 'opened', undefined]
+  for (const action of actions) {
+    const delivery = JSON.stringify({ action, repository: { full_name: 'SebastiaanvanOorschot/HobbyHub' } })
+    assert.equal((await postWebhook(base, delivery, { 'X-GitHub-Event': 'pull_request', 'X-Hub-Signature-256': signature(delivery) })).status, 202)
+  }
+  // every one re-reads its own repo; only a step-moving action reads more
+  assert.deepEqual(refreshed, actions.map(() => 'SebastiaanvanOorschot/HobbyHub'))
+  assert.deepEqual(withSteps, [false, true, false, true, false, true, false])
 })
 
 test('without a webhook secret in the settings every delivery is refused', async (t) => {

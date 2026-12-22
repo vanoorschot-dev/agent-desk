@@ -448,7 +448,7 @@ test('every kind of next step, with its button and link', () => {
     { kind: 'open', title: 'Open the pull request for link-pilot#901 — Make a PR', meta: 'handed off, no pull request yet', at: ago(50), url: compare.url, action: 'Open PR' },
     { kind: 'answer', title: 'Answer link-pilot#902 — Which port should the service use?', meta: 'A question', at: ago(40), url: 'c2', action: 'Answer' },
     // the row says what ends it
-    { kind: 'install', title: 'Desktop session: install link-pilot#905 — Example install', meta: 'install it on the VM, then post your report starting with "Installed" on link-pilot#905', at: ago(25), url: runbook, action: 'Runbook' },
+    { kind: 'install', title: 'Desktop session: install link-pilot#905 — Example install', meta: 'install it on the VM, then post your report starting with "Installed" (or "Install failed" if it didn\'t work) on link-pilot#905', at: ago(25), url: runbook, action: 'Runbook' },
     { kind: 'drag', title: 'Drag link-pilot#906 to Ready — Example card', meta: 'top of Backlog, nothing open blocks it', at: ago(15), url: card.boardUrl, action: 'Board' }
   ])
   // The drag row is a suggestion: it isn't counted as waiting.
@@ -481,7 +481,7 @@ test('no link in the hand-off or no runbook step: the row has no button', () => 
   const f = buildFeed('owner', inp)
   assert.deepEqual(f.waiting.map((w) => [w.kind, w.meta, w.url, w.action]), [
     ['open', 'handed off, but the hand-off has no link to open the pull request', null, null],
-    ['install', 'no runbook step named in the hand-off; when installed, post your report starting with "Installed" on link-pilot#905', null, null]
+    ['install', 'no runbook step named in the hand-off; when installed, post your report starting with "Installed" (or "Install failed" if it didn\'t work) on link-pilot#905', null, null]
   ])
 })
 
@@ -491,7 +491,7 @@ test('two installs for the same runbook file: one row naming both issues', () =>
   const f = buildFeed('owner', inp)
   assert.deepEqual(f.waiting.map((w) => [w.title, w.meta, w.url]), [[
     'Desktop session: install link-pilot#905 and link-pilot#904 — Newer install',
-    'install it on the VM, then post your report starting with "Installed" on link-pilot#905 and link-pilot#904',
+    'install it on the VM, then post your report starting with "Installed" (or "Install failed" if it didn\'t work) on link-pilot#905 and link-pilot#904',
     `${runbook.split('#')[0]}#step-4`
   ]])
   assert.deepEqual(f.held, [])

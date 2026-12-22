@@ -112,6 +112,78 @@ test('a webhook refresh for a repo we do not watch reads nothing', async () => {
   assert.deepEqual(s.calls, [])
 })
 
+// Two public repos: a hand-off on HobbyHub#31 whose step 1 is a pull request
+// in agent-desk (`state.merged` says whether it is merged), and step 2 one in
+// HobbyHub. With `elsewhere`, step 1 is in a repo the desk doesn't watch.
+function stepsGh(state) {
+  const step1 = `https://github.com/vanoorschot-dev/${state.elsewhere ? 'unwatched' : 'agent-desk'}/pull/12`
+  const handOff = `READY TO MERGE: ${'a'.repeat(40)} · reviewer APPROVE · security not needed: an example\n\nYour steps:\n1. Merge the desk change: ${step1}\n2. Merge the page change: https://github.com/SebastiaanvanOorschot/HobbyHub/pull/32\n`
+  const issue = { number: 31, state: 'open', title: 'Example card', html_url: 'u31', created_at: ago(600), user: { login: 'SebastiaanvanOorschot' } }
+  const open = { state: 'open', merged_at: null }
+  const gh = {
+    getNewest: (path) => gh.get(path),
+    getAll: (path) => gh.get(path),
+    get: async (path) => {
+      state.calls.push(path)
+      const [, name, rest] = path.match(/^\/repos\/[^/]+\/([^/?]+)(.*)$/)
+      if (rest === '') return { private: false }
+      if (rest === '/pulls/12') return state.merged ? { state: 'closed', merged_at: ago(1) } : open
+      if (rest === '/pulls/32') return open
+      if (rest.startsWith('/issues?state=open&labels=needs-sebastiaan')) return name === 'HobbyHub' ? [issue] : []
+      if (rest === '/issues/31/events?per_page=100') return [{ event: 'labeled', label: { name: 'needs-sebastiaan' }, created_at: ago(300) }]
+      if (rest.startsWith('/issues/31/comments')) return [{ user: { login: 'vanoorschot-assistant' }, created_at: ago(200), html_url: 'c31', body: handOff }]
+      if (rest.startsWith('/issues/31/dependencies')) return []
+      if (/^\/(events|pulls|issues|commits)\?/.test(rest)) return []
+      throw new Error(`unexpected ${path}`)
+    }
+  }
+  return gh
+}
+
+const STEPS_REPOS = ['SebastiaanvanOorschot/HobbyHub', 'vanoorschot-dev/agent-desk']
+
+test("after a pull request webhook, a step in another repo's hand-off moves on without a full check", async () => {
+  const state = { calls: [], merged: false }
+  const c = createCollector({ config: testConfig({ repos: STEPS_REPOS }), gh: stepsGh(state), usage, events: createEventStore(), log: silent })
+  const steps = () => c.state.feeds.owner.waiting.filter((w) => w.kind === 'step').map((w) => [w.title, w.url])
+  await c.run(NOW)
+  assert.deepEqual(steps(), [['Merge the desk change', 'https://github.com/vanoorschot-dev/agent-desk/pull/12']])
+  const before = c.state.feeds.public
+
+  // Merged; another event from agent-desk reads only agent-desk, as before.
+  state.merged = true
+  state.calls = []
+  await c.refreshRepo('vanoorschot-dev/agent-desk', NOW)
+  assert.ok(state.calls.every((p) => p.startsWith('/repos/vanoorschot-dev/agent-desk')))
+  assert.deepEqual(steps(), [['Merge the desk change', 'https://github.com/vanoorschot-dev/agent-desk/pull/12']])
+
+  // Its pull request webhook also reads HobbyHub, whose current step is there.
+  await c.refreshRepo('vanoorschot-dev/agent-desk', NOW, { withSteps: true })
+  assert.deepEqual(steps(), [['Merge the page change', 'https://github.com/SebastiaanvanOorschot/HobbyHub/pull/32']])
+
+  // The public feed only counts the row, as before: no step text or link.
+  const pub = c.state.feeds.public
+  assert.equal(c.state.lastError, null)
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, c.state.snapshot))
+  assert.equal(pub.stats.waiting, before.stats.waiting)
+  assert.deepEqual(pub.waiting, [])
+  assert.doesNotMatch(JSON.stringify(pub), /Merge the|pull\/12|pull\/32/)
+})
+
+test('a pull request webhook reads only watched repos, whatever a step links to', async () => {
+  const state = { calls: [], merged: false, elsewhere: true }
+  const c = createCollector({ config: testConfig({ repos: STEPS_REPOS }), gh: stepsGh(state), usage, events: createEventStore(), log: silent })
+  await c.run(NOW)
+  state.calls = []
+  // the repo the step names isn't watched: nothing is read
+  assert.equal(await c.refreshRepo('vanoorschot-dev/unwatched', NOW, { withSteps: true }), false)
+  assert.deepEqual(state.calls, [])
+  // a watched repo no step is in: only that repo
+  await c.refreshRepo('vanoorschot-dev/agent-desk', NOW, { withSteps: true })
+  assert.ok(state.calls.length > 0)
+  assert.ok(state.calls.every((p) => p.startsWith('/repos/vanoorschot-dev/agent-desk')))
+})
+
 test('the next update by itself: the sooner of a role going stale and the PA going idle', async () => {
   const events = createEventStore()
   const c = createCollector({ config: testConfig(), gh: fakeGh({}), usage, events, log: silent })

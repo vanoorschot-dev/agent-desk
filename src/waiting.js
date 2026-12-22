@@ -10,7 +10,8 @@
 //            GitHub doesn't show as done
 //   answer   anything with the label whose newest bot comment is not a hand-off
 //   install  an item with the install label whose change is in (readRepo
-//            keeps only closed issues and merged pull requests); those for
+//            keeps only closed issues and merged pull requests without his
+//            install report); those for
 //            the same runbook file are one line for the newest of them; only
 //            the oldest such line is his, the others are held
 //   drag     a Backlog card that nothing open blocks (readBoard picks them)

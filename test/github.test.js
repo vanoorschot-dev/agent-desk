@@ -912,6 +912,97 @@ test('an install item knows the open issues that block it; a pull request is not
   assert.equal(calls.length, 1)
 })
 
+// A repo with closed install items 931, 932, …, each labelled 60 minutes ago
+// (except those in `unlabelled`, or with their own events in `eventsOf`),
+// with the bot's hand-off naming `runbookOf` its runbook step and the
+// comments in `comments` after it.
+function readInstallItems({ comments = {}, unlabelled = [], eventsOf = {}, runbookOf = () => RUNBOOK } = {}) {
+  const base = '/repos/vanoorschot-dev/link-pilot'
+  const numbers = Object.keys(comments).map(Number)
+  const item = (number) => ({ number, state: 'closed', title: `Example install ${number}`, html_url: `u${number}`, created_at: ago(900), closed_at: ago(200 - number % 100) })
+  const gh = fakeGh([
+    [`${base}/issues?state=all&labels=needs-install`, numbers.map(item)],
+    [`${base}/issues?state=open&labels=needs-sebastiaan`, []],
+    [`${base}/issues/`, (path) => {
+      const [, number, what] = path.match(/\/issues\/(\d+)\/(\w+)/)
+      if (what === 'events') return eventsOf[number] ?? (unlabelled.includes(Number(number)) ? [] : [labelEvent('labeled', 60)])
+      if (what === 'comments') return [byBot(`${READY}\nInstall: ${runbookOf(Number(number))}`, 90), ...comments[number]]
+      return []
+    }],
+    [`${base}/`, []],
+    [base, { private: true }]
+  ])
+  return readRepo(gh, 'vanoorschot-dev/link-pilot', cfg, NOW)
+}
+const RUNBOOK = 'https://github.com/vanoorschot-dev/link-pilot/blob/master/docs/runbook.md'
+const byMe = (body, at = 10, login = 'SebastiaanvanOorschot') => ({ user: { login }, body, created_at: ago(at) })
+const labelEvent = (event, at) => ({ event, label: { name: 'needs-install' }, created_at: ago(at) })
+
+test('the install row comes back when the label is set again after his report', async () => {
+  const report = [byMe('Installed, but step 3 failed.', 70)]
+  const r = await readInstallItems({
+    comments: { 931: report, 932: report },
+    eventsOf: {
+      // label, report: the row ends, whatever the report says further on
+      931: [labelEvent('labeled', 120)],
+      // label, report, label off and set again: the label is newer, the row is back
+      932: [labelEvent('labeled', 120), labelEvent('unlabeled', 40), labelEvent('labeled', 39)]
+    }
+  })
+  assert.deepEqual(r.installs.map((i) => i.number), [932])
+})
+
+test("Sebastiaan's report starting with Installed, after the label, ends the install row", async () => {
+  const r = await readInstallItems({
+    comments: {
+      // someone else's report doesn't count
+      931: [byMe('Installed.', 10, 'stranger')],
+      // a report from before the label was set is for an earlier install
+      932: [byMe('Installed on VM 102.', 70)],
+      // only at the start of the text
+      933: [byMe('Not yet.\nInstalled on VM 102 tomorrow.')],
+      // not a word of its own
+      934: [byMe('Installedx')],
+      // without a label time a report doesn't count
+      935: [byMe('Installed.')],
+      // these end the row: also in bold, with leading whitespace, after a
+      // colon, and with his login in another case
+      936: [byMe('**Installed** on VM 102, all checks fine.')],
+      937: [byMe('  \nInstalled: done')],
+      938: [byMe('Installed', 10, 'sebastiaanvanoorschot')]
+    },
+    unlabelled: [935]
+  })
+  assert.deepEqual(r.installs.map((i) => i.number), [931, 932, 933, 934, 935])
+})
+
+test('a report on one install makes the next waiting install the current row', async () => {
+  const other = 'https://github.com/vanoorschot-dev/link-pilot/blob/master/docs/other-runbook.md'
+  const rows = async (comments, runbookOf) => {
+    const r = await readInstallItems({ comments, runbookOf })
+    const snapshot = { repos: [r] }
+    const owner = buildFeed('owner', { snapshot, usage: null, health: null, now: NOW })
+    const pub = buildFeed('public', { snapshot, usage: null, health: null, now: NOW })
+    assert.doesNotThrow(() => assertNoPrivateNames(pub, snapshot))
+    // the public feed only counts the rows, as before
+    assert.deepEqual(pub.waiting, [])
+    assert.deepEqual(pub.held, [])
+    assert.equal(pub.stats.waiting, owner.stats.waiting)
+    assert.doesNotMatch(JSON.stringify(pub), /Installed|runbook|link-pilot#93/)
+    return { waiting: owner.waiting.map((w) => w.title.split(' — ')[0]), held: owner.held.map((h) => h.text) }
+  }
+  // Two waiting installs of different runbooks: the one that got in first is his.
+  const separate = (n) => (n === 931 ? RUNBOOK : other)
+  assert.deepEqual(await rows({ 931: [], 932: [] }, separate), {
+    waiting: ['Desktop session: install link-pilot#931'],
+    held: ['install link-pilot#932: waits for link-pilot#931 to be installed first']
+  })
+  assert.deepEqual(await rows({ 931: [byMe('Installed.')], 932: [] }, separate), { waiting: ['Desktop session: install link-pilot#932'], held: [] })
+  // Two of the same runbook are one row; his report on the first leaves the second.
+  assert.deepEqual((await rows({ 931: [], 932: [] })).waiting, ['Desktop session: install link-pilot#932 and link-pilot#931'])
+  assert.deepEqual(await rows({ 931: [byMe('Installed.')], 932: [] }), { waiting: ['Desktop session: install link-pilot#932'], held: [] })
+})
+
 test('a label event not on the last page of events leaves the label time unknown', async () => {
   // The fake's getNewest gives only the last page: other events, no label.
   const r = await readOneIssue({ events: [{ event: 'assigned', created_at: ago(3) }], comments: [{ user: { login: 'SebastiaanvanOorschot' }, created_at: ago(2) }] })

@@ -16,7 +16,7 @@ import { createUsageStore, parseUsageReport } from './usage.js'
 import { createEventStore, parseAgentEvent } from './events.js'
 import { createCollector } from './collector.js'
 import { createFeedStream } from './stream.js'
-import { isSignedBy, repoToRefresh } from './webhook.js'
+import { isSignedBy, movesSteps, repoToRefresh } from './webhook.js'
 
 const PREFIX = '/api/agent-desk/'
 // GitHub caps deliveries at 25 MB; the five events we use are far smaller.
@@ -117,9 +117,11 @@ export function createHandler({ config, collector, usage, events, stream, verify
           return send(res, 413, { error: e.message })
         }
         if (!isSignedBy(config.githubWebhookSecret, body, req.headers['x-hub-signature-256'])) return send(res, 401, { error: 'bad signature' })
-        const repo = repoToRefresh(req.headers['x-github-event'], body.toString('utf8'))
+        const eventName = req.headers['x-github-event']
+        const text = body.toString('utf8')
+        const repo = repoToRefresh(eventName, text)
         // Answer at once: GitHub waits at most 10 s for an answer.
-        if (repo) collector.refreshRepo(repo).catch((e) => console.error(`agent-desk: refresh ${repo}: ${e.message}`))
+        if (repo) collector.refreshRepo(repo, Date.now(), { withSteps: movesSteps(eventName, text) }).catch((e) => console.error(`agent-desk: refresh ${repo}: ${e.message}`))
         return send(res, 202, { ok: true })
       }
 

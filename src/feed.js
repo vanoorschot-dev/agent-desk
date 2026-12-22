@@ -126,10 +126,11 @@ const STEPS = {
     action: 'Answer'
   }),
   // What ends the row: his report, after which the Secretary takes the
-  // install label off.
+  // install label off. Any report starting with "Installed" ends it, so a
+  // failed install is reported as "Install failed", which leaves the row.
   install: (item, line) => ({
     title: `Desktop session: install ${installRefs(line)} — ${item.title}`,
-    meta: `${item.runbook ? 'install it on the VM, then' : 'no runbook step named in the hand-off; when installed,'} post your report starting with "Installed" on ${installRefs(line)}`,
+    meta: `${item.runbook ? 'install it on the VM, then' : 'no runbook step named in the hand-off; when installed,'} post your report starting with "Installed" (or "Install failed" if it didn't work) on ${installRefs(line)}`,
     url: item.runbook,
     action: item.runbook ? 'Runbook' : null
   }),

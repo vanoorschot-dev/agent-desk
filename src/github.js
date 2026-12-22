@@ -392,21 +392,40 @@ const PULL_PATH = /^\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/|$)/
 // than the desk skipping it.
 const NOT_DONE = { done: false, waitsFor: null }
 async function stepState(gh, step, config) {
-  if (!step.url) return NOT_DONE
-  const url = new URL(step.url)
+  const link = stepLinkOf(step)
+  if (!link) return NOT_DONE
+  const { kind, owner, name, url } = link
   try {
-    const pull = url.pathname.match(PULL_PATH)
-    if (pull) return await pullStepState(gh, pull.slice(1), config)
-    if (isCompare(url)) {
-      const [, owner, name] = url.pathname.split('/')
-      const { head } = compareOf(url, config)
-      const found = await gh.get(`/repos/${owner}/${name}/pulls?head=${encodeURIComponent(head)}&state=all&per_page=100`, owner)
-      return { done: found.some((pr) => pr.state === 'open' || pr.merged_at), waitsFor: null }
-    }
+    if (kind === 'pull') return await pullStepState(gh, [owner, name, link.number], config)
+    const { head } = compareOf(url, config)
+    const found = await gh.get(`/repos/${owner}/${name}/pulls?head=${encodeURIComponent(head)}&state=all&per_page=100`, owner)
+    return { done: found.some((pr) => pr.state === 'open' || pr.merged_at), waitsFor: null }
   } catch {
     return NOT_DONE
   }
-  return NOT_DONE
+}
+
+// The kind of link a step has, for the steps the desk can check: 'pull' for a
+// pull request link (with its number), 'compare' for a compare link, each
+// with the owner and name of its repo. Null for a step without a link or with
+// any other link. stepState and stepRepoOf share it, so they agree on which
+// steps are checked and in which repo.
+function stepLinkOf(step) {
+  if (!step?.url) return null
+  const url = new URL(step.url)
+  const pull = url.pathname.match(PULL_PATH)
+  if (pull) return { kind: 'pull', owner: pull[1], name: pull[2], number: pull[3], url }
+  if (!isCompare(url)) return null
+  const [, owner, name] = url.pathname.split('/')
+  return { kind: 'compare', owner, name, url }
+}
+
+// "owner/name", lower case, of the repo whose pull request decides whether a
+// step is done (stepState): the repo of a pull request or compare link. Null
+// for a step without a link or with any other link.
+export function stepRepoOf(step) {
+  const link = stepLinkOf(step)
+  return link ? `${link.owner}/${link.name}`.toLowerCase() : null
 }
 
 // stepState for a link to pull request `number` of `owner/name`.
@@ -653,19 +672,34 @@ function pullItem(pr, issue, repo, config) {
 // `pull_request.merged_at`; a pull request closed without a merge is not in.
 const changeIsIn = (i) => i.state === 'closed' && (!i.pull_request || Boolean(i.pull_request.merged_at))
 
+// Sebastiaan's install report starts with "Installed" (also in bold), as a
+// word of its own: "Installed.", "Installed:" and "Installed on VM 102"
+// count, "Installedx" doesn't, nor "Installed" further down the text.
+const INSTALL_REPORT = /^\s*(?:\*\*)?Installed\b/
+// Whether an item's comments hold Sebastiaan's install report from after the
+// install label was set. Without a label time nothing counts: an old report
+// may be for an earlier install of the same item.
+const reportedSince = (comments, labelAt, config) =>
+  Boolean(labelAt) && comments.some((c) => sameLogin(c.user?.login, config.ownerLogin) && INSTALL_REPORT.test(String(c.body ?? '')) && Date.parse(c.created_at) > Date.parse(labelAt))
+
 // The items with the install label whose change is in: the install on the VM
 // comes after the merge, so an open one is not his step yet. The runbook step
 // is the "Install:" line in the bot's newest comment that has one. An item
-// leaves this list when the label is gone, at the next read.
+// leaves this list once Sebastiaan posted his report (reportedSince), or when
+// the label is gone, at the next read. Like a hand-off, the report is only
+// found among the comments read: the newest page of those from the last
+// COMMENT_DAYS days.
 async function readInstalls(gh, base, owner, repo, config, now) {
   const labelled = await gh.get(`${base}/issues?state=all&labels=${encodeURIComponent(config.installLabel)}&per_page=100`, owner)
-  return Promise.all(
+  const items = await Promise.all(
     labelled.filter(changeIsIn).map(async (i) => {
       const [events, comments, blockedBy] = await Promise.all([
         gh.getNewest(`${base}/issues/${i.number}/events?per_page=100`, owner),
         gh.getNewest(commentsPath(base, i.number, now), owner),
         i.pull_request ? [] : blockersOrUnknown(gh, repo.fullName, i.number)
       ])
+      const labelAt = labelTime(events, config.installLabel)
+      if (reportedSince(comments, labelAt, config)) return null
       const byBot = comments.filter((c) => sameLogin(c.user?.login, config.assistantLogin))
       const withRunbook = byBot.filter((c) => runbookIn(c.body, config)).at(-1)
       return {
@@ -676,13 +710,14 @@ async function readInstalls(gh, base, owner, repo, config, now) {
         createdAt: i.created_at,
         // When the change got in: the merge, or the close of the issue.
         mergedAt: i.pull_request?.merged_at ?? i.closed_at ?? null,
-        labelAt: labelTime(events, config.installLabel),
+        labelAt,
         runbook: withRunbook ? runbookIn(withRunbook.body, config) : null,
         handedOff: byBot.some((c) => isHandOff(c.body)),
         blockedBy
       }
     })
   )
+  return items.filter(Boolean)
 }
 
 // The open items that may wait on Sebastiaan: every open issue or pull

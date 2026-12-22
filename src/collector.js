@@ -1,10 +1,11 @@
 // Every few minutes: read GitHub and Healthchecks, then rebuild both feeds.
 // A failing source keeps its last good data, so one hiccup doesn't empty
-// the page. A GitHub webhook refreshes one repo in between, and every
+// the page. A GitHub webhook refreshes one repo in between (and, for a pull
+// request, the repos whose current step is in it), and every
 // rebuild hands the feeds to `onFeeds` (the live stream).
 
 import { readBoard } from './board.js'
-import { readRepo, readThread } from './github.js'
+import { readRepo, readThread, stepRepoOf } from './github.js'
 import { readHealth } from './healthchecks.js'
 import { assertNoPrivateNames, buildFeed, knownRepos, namesPrivateRepo, startingFeed } from './feed.js'
 import { paLastActive, paNextChangeAt } from './pa.js'
@@ -115,13 +116,25 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
     state.lastRunAt = new Date(now).toISOString()
   }
 
+  // The other watched repos with a hand-off whose current step is a pull
+  // request or compare link in `name`. Only repos read before are looked at,
+  // so a link never makes the desk read a repo it doesn't watch.
+  function reposWithStepIn(name) {
+    const key = name.toLowerCase()
+    return [...repoCache.entries()]
+      .filter(([other, r]) => other !== name && (r.conversations ?? []).some((c) => stepRepoOf(c.steps?.current) === key))
+      .map(([other]) => other)
+  }
+
   // Reads one watched repo again, for a GitHub webhook. Returns false for a
-  // repo we don't watch. GitHub names are case-insensitive.
-  async function refreshRepo(fullName, now = Date.now()) {
+  // repo we don't watch. GitHub names are case-insensitive. With `withSteps`
+  // (a pull request opened or merged there), also the repos whose current
+  // step is a pull request there: that step may be done now.
+  async function refreshRepo(fullName, now = Date.now(), { withSteps = false } = {}) {
     const name = config.repos.find((r) => r.toLowerCase() === String(fullName).toLowerCase())
     if (!name) return false
     try {
-      await readRepos([name], now)
+      await readRepos(withSteps ? [name, ...reposWithStepIn(name)] : [name], now)
       state.snapshot = await snapshotFromCache()
     } catch (e) {
       log.warn(`agent-desk: refresh ${name}: ${e.message}`)

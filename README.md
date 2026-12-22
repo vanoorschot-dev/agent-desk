@@ -29,14 +29,14 @@ All under `/api/agent-desk/`:
 | `GET stream` | anyone | the same feed, live (Server-Sent Events); format in `docs/agent-desk-feed.md` |
 | `POST ingest` | the exporter (Access service token) | usage totals, format in `docs/ingest.md` |
 | `POST ingest/events` | the agent VM (same service token) | agent events and plan limits, format in `docs/ingest.md` |
-| `POST github` | GitHub (signed with `GITHUB_WEBHOOK_SECRET`) | webhook: refreshes the repo it is about |
+| `POST github` | GitHub (signed with `GITHUB_WEBHOOK_SECRET`) | webhook: refreshes the repo it is about (for a pull request opened, reopened or closed also the watched repos whose current step is in it) |
 | `GET healthz` | anyone | `200` once the first collection is done |
 
 ## Sources
 
 | Source | How | Needs |
 |---|---|---|
-| GitHub | a webhook the moment something happens (only that repo is read again), plus the REST API every 10 minutes (each watched repo, and the project board) as a safety net, with ETags (unchanged answers don't count against the limit) | a read-only fine-grained token per owner with the repository permissions Metadata, Contents, Issues, Pull requests, Actions and Commit statuses (for the `review-gate` status, in the repos of `GATE_REPOS`), and on the org's token the organization permission Projects (for the board, setting `BOARD`, default `vanoorschot-dev/1`); and the webhook secret |
+| GitHub | a webhook the moment something happens (that repo is read again; after a pull request also each watched repo with a hand-off whose current step is a pull request there), plus the REST API every 10 minutes (each watched repo, and the project board) as a safety net, with ETags (unchanged answers don't count against the limit) | a read-only fine-grained token per owner with the repository permissions Metadata, Contents, Issues, Pull requests, Actions and Commit statuses (for the `review-gate` status, in the repos of `GATE_REPOS`), and on the org's token the organization permission Projects (for the board, setting `BOARD`, default `vanoorschot-dev/1`); and the webhook secret |
 | Healthchecks.io | status and 30-day flips of each check | a read-only API key |
 | Agent VM | the exporter posts totals from Claude Code's logs; hooks, the status line and the doorbell post agent events | an Access service token |
 
