@@ -376,9 +376,9 @@ link the desk made up.
 What the agents just did, from their events: `who` is `assistant`,
 `worker`, `reviewer`, `security-officer`, `platform-optimizer` or
 `doorbell`; `text` is a short line such as `started working in HobbyHub`,
-`started a round`, `finished`, `run finished` or `run failed`. In the public feed a private repo shows as `a private repo`.
-Names and states only: no prompts, tool input or file contents ever reach
-the service.
+`started a round`, `finished`, `run finished` or `run failed`. In the
+public feed a private repo shows as `a private repo`. Names and states
+only: no prompts, tool input or file contents ever reach the service.
 
 ### Usage
 
