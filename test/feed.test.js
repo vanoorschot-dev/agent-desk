@@ -409,13 +409,28 @@ test('a failed run: the Secretary says so until the next run starts', () => {
 
 test('a new role shows up in the flow, the map and the count', () => {
   const f = buildFeed('public', input({ agents: agentsAfter([{ kind: 'subagent_start', agentType: 'security-officer', at: ago(2), repo: 'vanoorschot-dev/link-pilot' }]) }))
-  assert.deepEqual(f.map.flow, ['me', 'assistant', 'worker', 'reviewer', 'security-officer', 'builder'])
+  assert.deepEqual(f.map.flow, ['me', 'assistant', 'worker', 'reviewer', 'security-officer', 'platform-optimizer', 'builder'])
   assert.deepEqual(agent(f, 'security-officer'), { id: 'security-officer', name: 'Security officer', note: 'subagent', side: 'left', state: 'working', since: ago(2), status: 'checking security' })
-  assert.deepEqual(f.map.agents.map((a) => a.id), ['pa', 'reviewer', 'security-officer', 'me', 'assistant', 'builder', 'worker'])
-  assert.equal(f.stats.roles, 5)
-  assert.equal(f.map.pillar.roles, 5)
+  assert.deepEqual(f.map.agents.map((a) => a.id), ['pa', 'reviewer', 'security-officer', 'me', 'assistant', 'builder', 'worker', 'platform-optimizer'])
+  assert.equal(f.stats.roles, 6)
+  assert.equal(f.map.pillar.roles, 6)
   assert.equal(f.map.pillar.working, 2)
   assert.deepEqual(f.recent[0], { at: ago(2), who: 'security-officer', text: 'started a security check in a private repo' })
+})
+
+test('the platform optimizer is on the desk like the other subagents', () => {
+  const at = (events) => buildFeed('public', input({ agents: agentsAfter(events) }))
+  const start = { kind: 'subagent_start', agentType: 'platform-optimizer', at: ago(6), repo: 'SebastiaanvanOorschot/HobbyHub' }
+  const busy = at([start])
+  assert.deepEqual(busy.map.flow.slice(-2), ['platform-optimizer', 'builder'])
+  assert.deepEqual(agent(busy, 'platform-optimizer'), { id: 'platform-optimizer', name: 'Platform optimizer', note: 'subagent', side: 'right', state: 'working', since: ago(6), status: 'looking over the factory' })
+  assert.equal(busy.status.state, 'working')
+  assert.deepEqual(busy.recent[0], { at: ago(6), who: 'platform-optimizer', text: 'started a round in HobbyHub' })
+  const done = at([start, { kind: 'subagent_stop', agentType: 'platform-optimizer', at: ago(2), repo: 'SebastiaanvanOorschot/HobbyHub' }])
+  assert.deepEqual(agent(done, 'platform-optimizer'), { id: 'platform-optimizer', name: 'Platform optimizer', note: 'subagent', side: 'right', state: 'idle', since: ago(2), status: 'idle 2 min' })
+  assert.deepEqual(done.recent[0], { at: ago(2), who: 'platform-optimizer', text: 'finished in HobbyHub' })
+  // Only that he exists and whether he works: nothing about spending.
+  assert.equal('usage' in busy, false)
 })
 
 // Two watched repos with what waits on Sebastiaan, for the waiting tests.

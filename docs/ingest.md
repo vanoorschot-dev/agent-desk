@@ -79,7 +79,7 @@ a body never reaches a feed.
 |---|---|
 | `kind` | `session_start`, `session_end`, `subagent_start`, `subagent_stop`, `stop`, `doorbell_rang`, `doorbell_done` or `limits` |
 | `session` | Claude Code's session id: letters, digits, `.`, `_`, `:`, `-`, at most 100. Needed for the first five kinds; may be `null` for the doorbell and limits |
-| `agentType` | `worker`, `reviewer`, `security-officer` or `null` (any other subagent). The list is `SUBAGENT_ROLES` in `src/roles.js`. |
+| `agentType` | `worker`, `reviewer`, `security-officer`, `platform-optimizer` or `null` (any other subagent). The list is `SUBAGENT_ROLES` in `src/roles.js`. |
 | `repo` | `owner/name`, `name` or `null` |
 | `at` | when it happened; a time in the future counts as now |
 | `data` | ignored, except for `limits` and `doorbell_done` |

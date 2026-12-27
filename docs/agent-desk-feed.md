@@ -101,7 +101,7 @@ subagent role or the builder), otherwise `idle`. `status.text` is:
 | `id` | `state` comes from |
 |---|---|
 | `assistant` (the Secretary) | the agent events: working during a doorbell run (`doorbell_rang` until `doorbell_done`), and in any session while a subagent works. A session that only started is not work. |
-| `worker`, `reviewer`, `security-officer` | the agent events: working from their `subagent_start` until their `subagent_stop` or the end of the session. The subagent roles come from one list in this service (`src/roles.js`). |
+| `worker`, `reviewer`, `security-officer`, `platform-optimizer` | the agent events: working from their `subagent_start` until their `subagent_stop` or the end of the session. The subagent roles come from one list in this service (`src/roles.js`). |
 | `builder` | GitHub Actions runs of the private repos |
 | `pa` | the `PA status` issue (see "The PA" below): `working` until 20 minutes after the PA's last active time, then `idle`; never `stale` |
 | `me` | always `waiting`; `status` says how many items wait |
@@ -121,7 +121,7 @@ it up, the Secretary is `idle` and `status` says it is queued (see below).
 
 | When | `status` |
 |---|---|
-| working | `working`, `reviewing`, `checking security`, `testing` |
+| working | `working`, `reviewing`, `checking security`, `looking over the factory`, `testing` |
 | `stale` | `No sign of life for 35 min` (the real time since the last event; pushed again whenever the text changes: every minute, after an hour every hour) |
 | the Secretary, queued (`state` is `idle`) | owner: `queued: your comment on HobbyHub#5 (01:07), starts at the next doorbell run` (clock time in `TIME_ZONE`); public: `queued: an answer from Sebastiaan, starts at the next doorbell run` |
 | the Secretary's last doorbell run failed | `Last run failed`, until the next run starts |
@@ -374,11 +374,11 @@ link the desk made up.
 ### Recent
 
 What the agents just did, from their events: `who` is `assistant`,
-`worker`, `reviewer`, `security-officer` or `doorbell`; `text` is a short
-line such as `started working in HobbyHub`, `finished`, `run finished` or
-`run failed`. In the public feed a private repo shows as `a private repo`.
-Names and states only: no prompts, tool input or file contents ever reach
-the service.
+`worker`, `reviewer`, `security-officer`, `platform-optimizer` or
+`doorbell`; `text` is a short line such as `started working in HobbyHub`,
+`started a round`, `finished`, `run finished` or `run failed`. In the
+public feed a private repo shows as `a private repo`. Names and states
+only: no prompts, tool input or file contents ever reach the service.
 
 ### Usage
 

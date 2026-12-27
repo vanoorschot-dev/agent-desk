@@ -9,7 +9,8 @@
 export const SUBAGENT_ROLES = [
   { id: 'worker', name: 'Worker', side: 'right', busy: 'working', started: 'started working' },
   { id: 'reviewer', name: 'Reviewer', side: 'left', busy: 'reviewing', started: 'started reviewing' },
-  { id: 'security-officer', name: 'Security officer', side: 'left', busy: 'checking security', started: 'started a security check' }
+  { id: 'security-officer', name: 'Security officer', side: 'left', busy: 'checking security', started: 'started a security check' },
+  { id: 'platform-optimizer', name: 'Platform optimizer', side: 'right', busy: 'looking over the factory', started: 'started a round' }
 ]
 
 // The flow from left to right, as agent ids: Sebastiaan, the Secretary, its

@@ -43,6 +43,14 @@ test('the security officer is a known agent type', () => {
   assert.equal(parseAgentEvent(body({ kind: 'subagent_start', agentType: 'security-officer' }), NOW).agentType, 'security-officer')
 })
 
+test('the platform optimizer is a known agent type and works until his stop', () => {
+  assert.equal(parseAgentEvent(body({ kind: 'subagent_start', agentType: 'platform-optimizer' }), NOW).agentType, 'platform-optimizer')
+  const store = storeWith([{ kind: 'subagent_start', agentType: 'platform-optimizer', at: ago(4) }])
+  assert.deepEqual(store.view(NOW).roles['platform-optimizer'], { state: 'working', since: ago(4), lastSignOfLifeAt: ago(4) })
+  store.apply(agentEvent({ kind: 'subagent_stop', agentType: 'platform-optimizer', at: ago(1) }))
+  assert.deepEqual(store.view(NOW).roles['platform-optimizer'], { state: 'idle', since: ago(1), lastSignOfLifeAt: null })
+})
+
 test('a doorbell run keeps only its result, ok or failed', () => {
   const doneWith = (data) => parseAgentEvent(body({ kind: 'doorbell_done', session: null, data }), NOW).data
   assert.deepEqual(doneWith({ result: 'failed', summary: 'secret' }), { result: 'failed' })
