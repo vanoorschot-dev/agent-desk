@@ -182,7 +182,7 @@ order):
 | `open` | An issue with the label whose newest bot comment is the hand-off (its first line starts with `READY TO MERGE:`), that hand-off has a compare link, and no pull request is open for it yet | `Open the pull request for` | `Open PR` | the link from the hand-off, exactly as written (see below) |
 | `step` | An issue with the label whose newest bot comment is the hand-off, and that hand-off has a `Your steps:` block (see below): its first step GitHub doesn't show as done. It takes the place of the issue's `open` or `merge` row. It may have a second button, `lookFirst` (see "Look first" below). | the step's own words from the hand-off; `meta` is `step <n> of <count> in the hand-off on <repo>#<n> — <title>` | `Open` | the step's link (see below) |
 | `answer` | Anything with the label whose newest bot comment is not the hand-off | `Answer <repo>#<n> — <first line of that comment>` (the item's title when the bot has no comment); `meta` is the item's title | `Answer` | the bot's newest comment (the item if there is none) |
-| `install` | An issue with the label `needs-install` that is closed (the merge closed it), or a pull request with that label that is merged. An open one gives no row yet: the install comes after the merge. Only one at a time (see below). By hand, `meta` says what ends the row: `… post your report starting with "Installed" (or "Install failed" if it didn't work) on <repo>#<n>`. Through the VM 100 updater, see "Installs through the updater" below. | by hand: `Desktop session: install <repo>#<n> by hand` (`and <repo>#<n>` for each item it also covers, before `by hand`); through the updater: `VM 100 updater: install <repo>#<n>` | by hand: `Runbook`; through the updater: `null` | by hand: the runbook step from the bot (see below); through the updater: `null` |
+| `install` | An issue with the label `needs-install` that is closed (the merge closed it), or a pull request with that label that is merged. An open one gives no row yet: the install comes after the merge. Only one at a time (see below). By hand, `meta` says what ends the row: `… post your report starting with "Installed" (or "Install failed" if it didn't work) on <repo>#<n>`. Through the VM 100 updater, see "Installs through the updater" below. | by hand: `Desktop session: install <repo>#<n> by hand` (`and <repo>#<n>` for each item it also covers, before `by hand`); through the updater: `VM 100 updater: install <repo>#<n>` | by hand, and a version the updater put back: `Runbook`; waiting for the updater: `null` | by hand, and a version the updater put back: the runbook step from the bot (see below); waiting for the updater: `null` |
 | `drag` | One of the top 2 cards in the board's Backlog column whose "blocked by" issues are all closed | `Drag <repo>#<n> to Ready` | `Board` | the board |
 
 A row without a link has `url` and `action` `null`: no button rather than a
@@ -261,16 +261,36 @@ link the desk made up.
      compare of `<merge commit>...<installedCommit>` says `ahead` or
      `identical`: the installed commit contains the merge commit.
 
+  **Once done, it stays done.** The moment all five held, the desk records
+  the item (repo, number, merge commit) in `updater-installs.json` in its
+  data folder (`docs/ingest.md`), and from then on it has no row, whatever
+  the live state says (unknown after a restart of the desk or while VM 100
+  is down) and also when the hand-off is no longer among the comments read
+  (after 30 days). The record no longer counts when `needs-install` is set
+  again after it, or when the item names another merge commit: then the
+  rows below apply again. A missing or unreadable file is nothing
+  recorded.
+
   When 1–4 hold and GitHub says 5 doesn't yet (`behind` or `diverged`), the
   row is `VM 100 updater: install <repo>#<n> — <title>`, with `meta`
   `goes through the VM 100 updater: it waits for your passkey approval in
   its message; the row leaves once the updater reports it installed`, and
   no button: the approval is in the updater's message, never on the desk.
+  While the state is `put_back` and GitHub's compare says its
+  `requestCommit` contains the merge commit (this version was the one put
+  back), the updater won't ask for it again: `meta` is then
+  `the VM 100 updater put this version back and will not ask for it again;
+  see the runbook`, with the `Runbook` button of the hand-off's runbook
+  step (none without one).
   In every other case (a check fails, GitHub doesn't answer, the state is
   unknown) the row is by hand. A row for several items of the same runbook
-  goes through the updater only when every one of them does. The compare
-  is asked once per merge commit and installed commit: after a poll, a
+  goes through the updater only when every one of them does. The compares
+  are asked once per merge commit and commit of the state: after a poll, a
   webhook, or a new state from the updater.
+
+  The public feed has no rows, and its count `stats.waiting` uses only the
+  recorded installs, never the live state: it doesn't change when the
+  state turns unknown, so it can't tell whether the updater is alive.
 
 - **The gate decides which pull requests are shown**, not whether to merge:
   green only says the Secretary handed off this commit, so `meta` sends
@@ -440,10 +460,10 @@ button for it, and nothing in it is a code, a link or a commit title.
 | `waiting`, mode `install` | `amber` | `A VM 100 update waits for your passkey: check the code and the commit list in the message before you approve · request 0123456` (no card title: one request can hold the commits of several cards) |
 | `waiting`, mode `test` or `dry-run` | `amber` | `TEST · A VM 100 test run (not an install) waits for your passkey: …` or `DRY RUN · A VM 100 dry run (not an install) waits for your passkey: …` |
 | `installing` | `neutral` | `VM 100 update: installing` |
-| `installed` | `quiet` | `VM 100 update: installed 89abcde (as of 09:00)` |
+| `installed` | `quiet` | `VM 100 update: installed 89abcde (checked 09:00)`: the time the updater last checked the state (`checkedAt`), not when it installed |
 | `failed` | `red` | `VM 100 update failed: <reason>` |
 | `put_back` | `red` | `VM 100 update put back: <reason>` |
-| `cancelled` | `quiet` | `VM 100 update cancelled: <reason> (09:00)` |
+| `cancelled` | `quiet` | `VM 100 update cancelled: <reason> (checked 09:00)` |
 
 `<reason>` is a few fixed words per code: `check_failed` the checks failed,
 `check_not_started` the checks did not start, `answer_refused` the approval
