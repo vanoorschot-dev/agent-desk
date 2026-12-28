@@ -65,8 +65,13 @@ export function isOwner(claims, ownerEmail) {
   return Boolean(claims && ownerEmail && String(claims.email ?? '').toLowerCase() === ownerEmail)
 }
 
-// The exporter on the agent VM, using its Access service token. A service
-// token's JWT has no email; its common_name is the token's Client ID.
-export function isExporter(claims, serviceClientId) {
-  return Boolean(claims && serviceClientId && !claims.email && claims.common_name === serviceClientId)
-}
+// A request with the Access service token whose Client ID is `clientId`. A
+// service token's JWT has no email; its common_name is the token's Client ID.
+// An empty `clientId` (not set) matches nobody.
+const isServiceToken = (claims, clientId) => Boolean(claims && clientId && !claims.email && claims.common_name === clientId)
+
+// The exporter on the agent VM, using its Access service token.
+export const isExporter = (claims, serviceClientId) => isServiceToken(claims, serviceClientId)
+
+// The VM 100 updater, using its own Access service token.
+export const isVmUpdater = (claims, vmUpdateClientId) => isServiceToken(claims, vmUpdateClientId)

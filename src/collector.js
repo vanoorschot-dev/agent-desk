@@ -5,18 +5,23 @@
 // rebuild hands the feeds to `onFeeds` (the live stream).
 
 import { readBoard } from './board.js'
-import { readRepo, readThread, stepRepoOf } from './github.js'
+import { UPDATER_REPO, commitContains, readRepo, readThread, stepRepoOf } from './github.js'
 import { readHealth } from './healthchecks.js'
 import { assertNoPrivateNames, buildFeed, knownRepos, namesPrivateRepo, startingFeed } from './feed.js'
 import { paLastActive, paNextChangeAt } from './pa.js'
+import { createVmUpdateStore } from './vmupdate.js'
 
 // How many of the newest merged pull requests are tried as the story.
 const STORY_TRIES = 5
 
-export function createCollector({ config, gh, usage, events, onFeeds = () => {}, fetchImpl = globalThis.fetch, log = console }) {
+export function createCollector({ config, gh, usage, events, vmUpdate = createVmUpdateStore(), onFeeds = () => {}, fetchImpl = globalThis.fetch, log = console }) {
   const state = { snapshot: null, health: null, feeds: null, lastError: null, lastRunAt: null, board: null }
   const repoCache = new Map() // fullName -> last good readRepo result
   const threadCache = new Map() // "repo#number@merged_at" -> { thread, logged: its skip was logged }
+  // Per merge commit of an install that may go through the updater: whether
+  // the updater's installed commit contains it. Only for that one installed
+  // commit; a new one starts over.
+  let contained = { installedCommit: null, merges: new Map() }
   let boardFailing = false
   let leftOutLogged = new Set() // the public items left out at the last rebuild
 
@@ -98,11 +103,38 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
     return { repos, known, thread, board: state.board }
   }
 
+  // Asks GitHub, once per merge commit, whether the updater's installed
+  // commit contains the merge commit of each install that may go through the
+  // updater (readRepo's `updater`). Only while the update state is believed:
+  // an unknown state never counts as installed. A failed read is left
+  // unknown and tried again at the next call.
+  async function checkUpdaterInstalls(now) {
+    const { state: updateState, installedCommit } = vmUpdate.view(now)
+    if (updateState === 'unknown' || !installedCommit) return
+    if (contained.installedCommit !== installedCommit) contained = { installedCommit, merges: new Map() }
+    const { merges } = contained
+    const toCheck = new Set((state.snapshot?.repos ?? []).flatMap((r) => (r.installs ?? []).map((i) => i.updater?.mergeCommit)).filter((m) => m && !merges.has(m)))
+    await Promise.all(
+      [...toCheck].map(async (merge) => {
+        try {
+          merges.set(merge, await commitContains(gh, UPDATER_REPO, merge, installedCommit))
+        } catch (e) {
+          log.warn(`agent-desk: vm update: could not compare ${merge.slice(0, 7)} with the installed commit: ${e.message}`)
+        }
+      })
+    )
+  }
+
+  // Per merge commit, whether the believed installed commit contains it, as
+  // far as GitHub said; empty while the state is unknown.
+  const comparedMerges = (view) => (view.state !== 'unknown' && contained.installedCommit === view.installedCommit ? new Map(contained.merges) : new Map())
+
   async function run(now = Date.now()) {
     try {
       const [, board] = await Promise.all([readRepos(config.repos, now), readBoardCards()])
       state.board = board
       state.snapshot = await snapshotFromCache()
+      await checkUpdaterInstalls(now)
     } catch (e) {
       state.lastError = e.message
       log.warn(`agent-desk: repos: ${e.message}`)
@@ -136,6 +168,7 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
     try {
       await readRepos(withSteps ? [name, ...reposWithStepIn(name)] : [name], now)
       state.snapshot = await snapshotFromCache()
+      await checkUpdaterInstalls(now)
     } catch (e) {
       log.warn(`agent-desk: refresh ${name}: ${e.message}`)
     }
@@ -143,9 +176,14 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
     return true
   }
 
+  function feedInput(now) {
+    const update = vmUpdate.view(now)
+    return { snapshot: state.snapshot, usage: usage.get(), health: state.health, agents: events.view(now), vmUpdate: update, comparedMerges: comparedMerges(update), timeZone: config.timeZone, now }
+  }
+
   // Also called right after new usage numbers or an agent event arrive.
   function rebuild(now = Date.now()) {
-    const input = { snapshot: state.snapshot, usage: usage.get(), health: state.health, agents: events.view(now), timeZone: config.timeZone, now }
+    const input = feedInput(now)
     const owner = buildFeed('owner', input)
     const leftOut = new Set()
     const pub = buildFeed('public', { ...input, onLeftOut: (key) => leftOut.add(key) })
@@ -169,6 +207,22 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
     onFeeds(state.feeds)
   }
 
+  // Only the owner feed shows the VM 100 update state (and the install rows
+  // it ends), so a change in it rebuilds and pushes only the owner feed: the
+  // public feed and stream don't move, and so can't tell when the updater
+  // reported. Before the first collection there is nothing to push yet.
+  function rebuildOwner(now = Date.now()) {
+    if (!state.feeds) return
+    state.feeds.owner = buildFeed('owner', feedInput(now))
+    onFeeds(state.feeds, { ownerOnly: true })
+  }
+
+  // Right after the updater sent its state.
+  async function vmUpdateArrived(now = Date.now()) {
+    await checkUpdaterInstalls(now)
+    rebuildOwner(now)
+  }
+
   // When the feeds change by themselves, without an event or a poll: a
   // role's state from the agent events, or the PA's tile. Null when nothing
   // will.
@@ -177,5 +231,9 @@ export function createCollector({ config, gh, usage, events, onFeeds = () => {},
     return times.length ? Math.min(...times) : null
   }
 
-  return { state, run, rebuild, refreshRepo, nextUpdateAt }
+  // When the owner feed alone changes by itself: the update state becomes
+  // believed or unknown. Null when it won't.
+  const nextOwnerUpdateAt = (now = Date.now()) => vmUpdate.nextChangeAt(now)
+
+  return { state, run, rebuild, rebuildOwner, refreshRepo, vmUpdateArrived, nextUpdateAt, nextOwnerUpdateAt }
 }

@@ -89,7 +89,8 @@ function labelledAction(item, pulls) {
 
 // The install items as lines, oldest change first: items whose runbook link
 // is the same file (anchors aside) are one line, for the newest merged one,
-// naming the others in `also`.
+// naming the others in `also`. A line goes through the VM 100 updater (`by`)
+// only when all its items do (their `by`, from buildFeed); otherwise by hand.
 function installLines(installs) {
   const byChange = (a, b) => Date.parse(a.mergedAt ?? a.createdAt) - Date.parse(b.mergedAt ?? b.createdAt)
   const groups = new Map()
@@ -100,7 +101,8 @@ function installLines(installs) {
   return [...groups.values()]
     .map((members) => {
       const item = members.at(-1)
-      return { action: 'install', item, also: members.slice(0, -1).reverse(), members, closes: [], at: item.labelAt ?? item.createdAt }
+      const by = members.every((m) => m.by === 'updater') ? 'updater' : 'hand'
+      return { action: 'install', item, also: members.slice(0, -1).reverse(), members, by, closes: [], at: item.labelAt ?? item.createdAt }
     })
     .sort((a, b) => byChange(a.members[0], b.members[0]))
 }

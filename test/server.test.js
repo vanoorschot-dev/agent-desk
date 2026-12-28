@@ -10,28 +10,31 @@ import { createCollector } from '../src/collector.js'
 import { createUsageStore } from '../src/usage.js'
 import { createEventStore } from '../src/events.js'
 import { createFeedStream } from '../src/stream.js'
+import { createVmUpdateStore, parseVmUpdate } from '../src/vmupdate.js'
 import { loadConfig } from '../src/config.js'
-import { NOW, ago, keysDeep, repoResult, testConfig } from './helpers.js'
+import { NOW, ago, keysDeep, repoResult, testConfig, vmUpdateBody } from './helpers.js'
 
 const silent = { warn() {}, error() {}, log() {} }
 // Made fresh for each run, so no secret-looking value lives in the repo.
 const webhookKey = randomBytes(16).toString('hex')
 
-async function setup({ claims = null, feeds = true, config = testConfig({ githubWebhookSecret: webhookKey }) } = {}) {
+// `claims` are those of the token 'good'; `tokens` gives more tokens by name.
+async function setup({ claims = null, tokens = {}, feeds = true, config = testConfig({ githubWebhookSecret: webhookKey }) } = {}) {
   const usage = createUsageStore(await mkdtemp(join(tmpdir(), 'srv-')))
   const events = createEventStore()
+  const vmUpdate = createVmUpdateStore()
   const stream = createFeedStream()
-  const collector = createCollector({ config, gh: { get: async () => { throw new Error('offline') } }, usage, events, onFeeds: stream.broadcast, fetchImpl: async () => ({ ok: false }), log: silent })
+  const collector = createCollector({ config, gh: { get: async () => { throw new Error('offline') } }, usage, events, vmUpdate, onFeeds: stream.broadcast, fetchImpl: async () => ({ ok: false }), log: silent })
   if (feeds) collector.rebuild()
-  const verifyAccessJwt = async (jwt) => (jwt === 'good' ? claims : null)
-  const server = createServer(createHandler({ config, collector, usage, events, stream, verifyAccessJwt }))
+  const verifyAccessJwt = async (jwt) => (jwt === 'good' ? claims : (tokens[jwt] ?? null))
+  const server = createServer(createHandler({ config, collector, usage, events, vmUpdate, stream, verifyAccessJwt }))
   await new Promise((r) => server.listen(0, r))
   const base = `http://127.0.0.1:${server.address().port}/api/agent-desk/`
   const close = () => {
     stream.closeAll()
     server.close()
   }
-  return { server, close, base, usage, collector }
+  return { server, close, base, usage, vmUpdate, collector }
 }
 
 // Opens the event stream; `next()` resolves with the data of the next
@@ -409,4 +412,122 @@ test('without a webhook secret in the settings every delivery is refused', async
   const res = await postWebhook(base, issueDelivery, { 'X-GitHub-Event': 'issues', 'X-Hub-Signature-256': signature(issueDelivery, '') })
   assert.equal(res.status, 503)
   assert.deepEqual(refreshed, [])
+})
+
+// --- the VM 100 update state -------------------------------------------------
+
+const UPDATER_ID = 'updater-1.access'
+const withUpdater = (vmUpdateClientId = UPDATER_ID) => testConfig({ access: { ...testConfig().access, vmUpdateClientId } })
+const TOKENS = {
+  exporter: { common_name: 'client-1.access' },
+  updater: { common_name: UPDATER_ID },
+  owner: { email: 'seb@example.com', exp: Date.now() / 1000 + 3600 }
+}
+// A good state, checked just now by the real clock (the server uses it).
+const freshUpdate = (over = {}) => vmUpdateBody({ checkedAt: new Date().toISOString(), sentAt: new Date().toISOString(), ...over })
+const post = (base, route, body, jwt) =>
+  fetch(`${base}${route}`, { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body), headers: jwt ? { 'Cf-Access-Jwt-Assertion': jwt } : {} })
+
+test("the update state only with the updater's own token; that token only for the update state", async (t) => {
+  const { close, base, vmUpdate } = await setup({ tokens: TOKENS, config: withUpdater() })
+  t.after(close)
+  for (const jwt of [undefined, 'forged', 'exporter', 'owner']) assert.equal((await post(base, 'ingest/vm-update', freshUpdate(), jwt)).status, 403, jwt)
+  assert.equal(vmUpdate.view().state, 'unknown')
+  assert.equal((await post(base, 'ingest/vm-update', freshUpdate(), 'updater')).status, 202)
+  assert.equal(vmUpdate.view().state, 'waiting')
+
+  // the updater's token is refused on the exporter's routes
+  const event = { kind: 'session_start', session: 'abc', agentType: null, repo: null, at: new Date().toISOString(), data: {} }
+  assert.equal((await post(base, 'ingest/events', event, 'updater')).status, 403)
+  assert.equal((await post(base, 'ingest', '{}', 'updater')).status, 403)
+  // and the exporter's shared token can't set the state as an event either
+  assert.equal((await post(base, 'ingest/events', { ...event, kind: 'vm_update', data: freshUpdate({ state: 'installed' }) }, 'exporter')).status, 400)
+  assert.equal(vmUpdate.view().state, 'waiting')
+})
+
+test('without the updater setting nobody can send the update state, also not the exporter', async (t) => {
+  for (const config of [testConfig(), withUpdater('')]) {
+    const { close, base, vmUpdate } = await setup({ tokens: { ...TOKENS, blank: { common_name: '' } }, config })
+    t.after(close)
+    for (const jwt of ['updater', 'exporter', 'blank']) assert.equal((await post(base, 'ingest/vm-update', freshUpdate(), jwt)).status, 403, jwt)
+    assert.equal(vmUpdate.view().state, 'unknown')
+  }
+})
+
+test('a bad update state gets 400 and changes nothing', async (t) => {
+  const { close, base, vmUpdate } = await setup({ tokens: TOKENS, config: withUpdater() })
+  t.after(close)
+  const bad = [
+    { version: 2 },
+    { state: 'approved' },
+    { mode: 'force' },
+    { requestCommit: 'abc' },
+    { installedCommit: 'B'.repeat(40) },
+    { reason: 'expired' },
+    { checkedAt: '2026-12-16T12:00:00' },
+    { sentAt: null }
+  ]
+  for (const over of bad) assert.equal((await post(base, 'ingest/vm-update', freshUpdate(over), 'updater')).status, 400, JSON.stringify(over))
+  assert.equal((await post(base, 'ingest/vm-update', 'nonsense', 'updater')).status, 400)
+  assert.equal((await post(base, 'ingest/vm-update', { ...freshUpdate(), padding: 'x'.repeat(2048) }, 'updater')).status, 400)
+  assert.equal(vmUpdate.view().state, 'unknown')
+})
+
+test('the update state reaches only the owner: the public feed and stream get nothing of it', async (t) => {
+  const { close, base, collector } = await setup({ tokens: TOKENS, config: withUpdater() })
+  t.after(close)
+  const pub = await openStream(`${base}stream`)
+  const own = await openStream(`${base}stream`, { 'Cf-Access-Jwt-Assertion': 'owner' })
+  await pub.next()
+  assert.equal(JSON.parse(await own.next()).vmUpdate.state, 'unknown')
+
+  assert.equal((await post(base, 'ingest/vm-update', freshUpdate(), 'updater')).status, 202)
+  const owner = JSON.parse(await own.next())
+  assert.equal(owner.vmUpdate.state, 'waiting')
+  assert.equal(owner.vmUpdate.requestShort, 'aaaaaaa')
+
+  // The public stream got no push at all, so it can't tell the updater
+  // reported: the first feed it gets after the update state is the one of
+  // this event (a stream keeps its order). That feed, and the public
+  // feed.json, have nothing of the update state.
+  assert.equal((await post(base, 'ingest/events', { kind: 'stop', session: 'abc', at: new Date().toISOString() }, 'exporter')).status, 202)
+  const pushed = await pub.next()
+  assert.equal(JSON.parse(pushed).recent[0].text, 'finished a turn')
+  const served = await (await fetch(`${base}feed.json`)).text()
+  for (const raw of [pushed, served]) {
+    assert.equal(JSON.parse(raw).viewer, 'public')
+    assert.equal(keysDeep(JSON.parse(raw)).includes('vmUpdate'), false)
+    assert.doesNotMatch(raw, /VM 100|passkey|aaaaaaa|bbbbbbb/)
+  }
+  assert.equal(collector.state.feeds.owner.vmUpdate.state, 'waiting')
+})
+
+test('the updater setting must be its own token, never the exporter\'s', () => {
+  assert.equal(loadConfig({}).access.vmUpdateClientId, '')
+  assert.equal(loadConfig({ ACCESS_SERVICE_CLIENT_ID: 'client-1.access', VM_UPDATE_SERVICE_CLIENT_ID: UPDATER_ID }).access.vmUpdateClientId, UPDATER_ID)
+  assert.throws(() => loadConfig({ ACCESS_SERVICE_CLIENT_ID: 'client-1.access', VM_UPDATE_SERVICE_CLIENT_ID: 'client-1.access' }), /VM_UPDATE_SERVICE_CLIENT_ID must be its own service token/)
+})
+
+test('an update state that gets too old turns unknown in the owner feed by itself; the public feed is not pushed', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: NOW })
+  const pushed = []
+  let updates = null
+  const onFeeds = (feeds, options) => {
+    pushed.push({ owner: feeds.owner, ownerOnly: Boolean(options?.ownerOnly) })
+    updates.schedule()
+  }
+  const vmUpdate = createVmUpdateStore()
+  vmUpdate.save(parseVmUpdate(JSON.stringify(vmUpdateBody({ state: 'installed', checkedAt: ago(1) }))))
+  const collector = createCollector({ config: testConfig(), gh: { get: async () => { throw new Error('offline') } }, usage: { get: () => null }, events: createEventStore(), vmUpdate, onFeeds, log: silent })
+  updates = createUpdateTimer(collector)
+  t.after(updates.stop)
+  collector.rebuild()
+  assert.equal(pushed.at(-1).owner.vmUpdate.state, 'installed')
+  // believed until 5 minutes after it was checked; the timer waits one second more
+  t.mock.timers.tick(4 * 60_000)
+  assert.equal(pushed.length, 1)
+  t.mock.timers.tick(1000)
+  assert.equal(pushed.length, 2)
+  assert.deepEqual([pushed[1].owner.vmUpdate.state, pushed[1].ownerOnly], ['unknown', true])
+  assert.equal(collector.nextOwnerUpdateAt(), null)
 })

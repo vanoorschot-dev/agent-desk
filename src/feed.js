@@ -9,6 +9,7 @@ import { FROM_OTHERS, itemKey } from './github.js'
 import { isOk } from './healthchecks.js'
 import { paActiveUntil, paIsWorking, paLastActive } from './pa.js'
 import { AGENT_ROLE_COUNT, FLOW, SUBAGENT_ROLES } from './roles.js'
+import { UNKNOWN as UNKNOWN_VM_UPDATE } from './vmupdate.js'
 import { countsAsWaiting, nextSteps } from './waiting.js'
 
 export function since(iso, now) {
@@ -125,21 +126,43 @@ const STEPS = {
     url: item.botCommentUrl ?? item.url,
     action: 'Answer'
   }),
-  // What ends the row: his report, after which the Secretary takes the
-  // install label off. Any report starting with "Installed" ends it, so a
-  // failed install is reported as "Install failed", which leaves the row.
-  install: (item, line) => ({
-    title: `Desktop session: install ${installRefs(line)} — ${item.title}`,
-    meta: `${item.runbook ? 'install it on the VM, then' : 'no runbook step named in the hand-off; when installed,'} post your report starting with "Installed" (or "Install failed" if it didn't work) on ${installRefs(line)}`,
-    url: item.runbook,
-    action: item.runbook ? 'Runbook' : null
-  }),
+  // By hand, what ends the row is his report, after which the Secretary
+  // takes the install label off. Any report starting with "Installed" ends
+  // it, so a failed install is reported as "Install failed", which leaves the
+  // row. Through the updater, the updater's state ends it (buildFeed); until
+  // then the updater waits for his passkey. That row has no button: the
+  // approval is in the updater's message, never on the desk.
+  install: (item, line) =>
+    line.by === 'updater'
+      ? {
+          title: `VM 100 updater: install ${installRefs(line)} — ${item.title}`,
+          meta: 'goes through the VM 100 updater: it waits for your passkey approval in its message; the row leaves once the updater reports it installed',
+          url: null,
+          action: null
+        }
+      : {
+          title: `Desktop session: install ${installRefs(line)} by hand — ${item.title}`,
+          meta: `${item.runbook ? 'install it on the VM, then' : 'no runbook step named in the hand-off; when installed,'} post your report starting with "Installed" (or "Install failed" if it didn't work) on ${installRefs(line)}`,
+          url: item.runbook,
+          action: item.runbook ? 'Runbook' : null
+        },
   drag: (item) => ({
     title: `Drag ${ref(item)} to Ready — ${item.title}`,
     meta: 'top of Backlog, nothing open blocks it',
     url: item.boardUrl,
     action: 'Board'
   })
+}
+
+// The install items still to do, each with `by`: who installs it. An item
+// the updater may do (readRepo's `updater`) is installed once the believed
+// update state's installed commit contains its merge commit, and leaves; it
+// goes `by` the updater while GitHub said that commit doesn't contain it
+// yet. Anything else, also an unknown state or a compare GitHub didn't
+// answer, is `by` hand, with his "Installed" report as before.
+function installsLeft(installs, vmUpdate, comparedMerges) {
+  const contains = (i) => (i.updater && vmUpdate.state !== 'unknown' ? comparedMerges.get(i.updater.mergeCommit) : undefined)
+  return installs.filter((i) => contains(i) !== true).map((i) => ({ ...i, by: contains(i) === false ? 'updater' : 'hand' }))
 }
 
 // One row of "your next step" (owner only).
@@ -202,7 +225,11 @@ const NO_AGENTS = { roles: {}, lastRunResult: null, recent: [], limits: null }
 
 // `onLeftOut(key)` hears of each public item left out because it would still
 // name a private repo, so the collector can log it.
-export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS, timeZone = 'UTC', now = Date.now(), onLeftOut = () => {} }) {
+// `vmUpdate` is the VM 100 update state as the store's view gives it, and
+// `comparedMerges` says per merge commit of an install the updater may do
+// whether its installed commit contains it (the collector asks GitHub; a
+// merge commit not in it is not known).
+export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS, vmUpdate = UNKNOWN_VM_UPDATE, comparedMerges = new Map(), timeZone = 'UTC', now = Date.now(), onLeftOut = () => {} }) {
   const owner = viewer === 'owner'
   const priv = (real, hidden, isPrivate = true) => (owner || !isPrivate ? real : hidden)
   const repos = snapshot?.repos ?? []
@@ -223,7 +250,8 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   }
 
   // --- Sebastiaan's next steps -------------------------------------------------
-  const { lines: waitingLines, queued, fixing: fixingLines, held: heldLines } = nextSteps(repos, snapshot?.board)
+  const stepRepos = repos.map((r) => ({ ...r, installs: installsLeft(r.installs ?? [], vmUpdate, comparedMerges) }))
+  const { lines: waitingLines, queued, fixing: fixingLines, held: heldLines } = nextSteps(stepRepos, snapshot?.board)
   const waitingFor = waitingLines.filter(countsAsWaiting)
   const queuedRefs = queued.map((q) => `${q.repo.name}#${q.number} (${clock(q.at, timeZone)})`)
   // The time of his answer is owner-only, like its text.
@@ -388,6 +416,8 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     // Usage numbers are not for public view: the public feed has no `usage`
     // field at all rather than an empty one.
     ...(owner ? { usage: usageBlock(usage, limits) } : {}),
+    // Owner only as well: the public feed has no `vmUpdate` field at all.
+    ...(owner ? { vmUpdate: vmUpdateBlock(vmUpdate, timeZone) } : {}),
     thread,
     health: healthTiles
   }
@@ -407,6 +437,62 @@ function usageBlock(usage, limits) {
     splitLabel: 'by repo: not known yet',
     split: [],
     limits
+  }
+}
+
+// The VM 100 update state in plain words: why a failed, put back or
+// cancelled update ended, a short fixed text per code.
+const VM_UPDATE_REASONS = {
+  check_failed: 'the checks failed',
+  check_not_started: 'the checks did not start',
+  answer_refused: 'the approval was refused',
+  expired: 'the request expired',
+  master_changed: 'master changed in the meantime',
+  unreachable: 'something could not be reached',
+  other: 'another reason'
+}
+// A test or a dry run must never look like an install: it has a `marker`,
+// and its text starts with it in capitals (idle aside: nothing runs then).
+const VM_UPDATE_MODES = { test: { marker: 'test', noun: 'test run (not an install)' }, 'dry-run': { marker: 'dry run', noun: 'dry run (not an install)' } }
+
+// Each state's look and text. `request` is the request's short commit,
+// `installed` the installed one's, `noun` what waits, `reason` the reason
+// in words, `at` the clock time of `checkedAt`.
+const VM_UPDATE_ROWS = {
+  unknown: () => ['grey', 'VM 100 update: state unknown'],
+  idle: () => ['quiet', 'VM 100 update: nothing waiting'],
+  // No card title: one request can hold the commits of several cards.
+  waiting: ({ request, noun }) => ['amber', `A VM 100 ${noun} waits for your passkey: check the code and the commit list in the message before you approve${request ? ` · request ${request}` : ''}`],
+  installing: () => ['neutral', 'VM 100 update: installing'],
+  installed: ({ installed, at }) => ['quiet', `VM 100 update: installed${installed ? ` ${installed}` : ''} (as of ${at})`],
+  failed: ({ reason }) => ['red', `VM 100 update failed: ${reason}`],
+  put_back: ({ reason }) => ['red', `VM 100 update put back: ${reason}`],
+  cancelled: ({ reason, at }) => ['quiet', `VM 100 update cancelled: ${reason} (${at})`]
+}
+
+// The owner feed's `vmUpdate`, from the store's view: an unknown state says
+// nothing but that, and never "installed". Only states and short commits:
+// no code, link or title.
+function vmUpdateBlock(u, timeZone) {
+  const short = (sha) => (sha ? sha.slice(0, 7) : null)
+  const mode = u.state === 'idle' ? null : (VM_UPDATE_MODES[u.mode] ?? null)
+  const [look, text] = VM_UPDATE_ROWS[u.state]({
+    request: short(u.requestCommit),
+    installed: short(u.installedCommit),
+    noun: mode?.noun ?? 'update',
+    reason: VM_UPDATE_REASONS[u.reason] ?? 'no reason given',
+    at: u.checkedAt ? clock(u.checkedAt, timeZone) : ''
+  })
+  return {
+    state: u.state,
+    mode: u.mode,
+    requestShort: short(u.requestCommit),
+    installedShort: short(u.installedCommit),
+    reason: u.reason,
+    checkedAt: u.checkedAt,
+    look,
+    marker: mode?.marker ?? null,
+    text: mode ? `${mode.marker.toUpperCase()} · ${text}` : text
   }
 }
 
