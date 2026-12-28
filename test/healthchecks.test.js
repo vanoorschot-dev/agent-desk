@@ -48,6 +48,20 @@ test('reads checks and their uptime with the API key', async () => {
   assert.match(seen[1][0], /checks\/abc\/flips\/\?seconds=2592000/)
 })
 
+test('the updater\'s message check is no server tile; its run check and look-alikes still are', async () => {
+  const seen = []
+  const names = ['vm 100 update message', 'vm 100 update', 'VM 100 update message', 'vm 100 update message 2']
+  const fetchImpl = async (url) => {
+    seen.push(url)
+    if (url.endsWith('/checks/')) return { ok: true, json: async () => ({ checks: names.map((name, i) => ({ name, status: 'down', unique_key: `k${i}` })) }) }
+    return { ok: true, json: async () => [] }
+  }
+  const out = await readHealth(testConfig({ healthchecksKey: 'k' }), { fetchImpl, now: NOW, log: { warn() {} }, problems: new Map() })
+  // only the exact name is left out, and its flips aren't even read
+  assert.deepEqual(out.map((c) => c.name), ['vm 100 update', 'VM 100 update message', 'vm 100 update message 2'])
+  assert.ok(!seen.some((url) => url.includes('/k0/')))
+})
+
 test('a failing flips call leaves uptime unknown, a failing list throws', async () => {
   const fetchImpl = async (url) => {
     if (url.endsWith('/checks/')) return { ok: true, json: async () => ({ checks: [{ name: 'x', status: 'up', uuid: 'u' }] }) }

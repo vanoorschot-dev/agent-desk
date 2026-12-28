@@ -4,6 +4,11 @@
 
 const MONTH_SECONDS = 30 * 24 * 60 * 60
 
+// Checks that are no server: the VM 100 updater uses this one to send its
+// approval message, and it goes down after every message by design. Only
+// these exact names; "vm 100 update" (the updater's run) is a tile as before.
+const NOT_SERVERS = new Set(['vm 100 update message'])
+
 // Why each check's uptime was last unknown, so a lasting problem is logged
 // once and not on every run. Logs hold the check name and the reason only,
 // never the key or the check's id.
@@ -17,7 +22,7 @@ export async function readHealth(config, { fetchImpl = globalThis.fetch, now = D
   const { checks = [] } = await res.json()
 
   const out = []
-  for (const c of checks) {
+  for (const c of checks.filter((check) => !NOT_SERVERS.has(check.name))) {
     // Read-only keys give unique_key instead of uuid; flips accepts either.
     const id = c.uuid || c.unique_key
     let uptime = null
