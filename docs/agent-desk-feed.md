@@ -253,10 +253,12 @@ link the desk made up.
      from (GitHub's list of its files, all pages, which must be as long as
      GitHub's own count of changed files, so a list that may be cut off is
      refused), is the updater's own file
-     `projects/agent-factory/results/doorbell/secretary-doorbell`, a file
-     ending in `.md`, or a test
-     `projects/agent-factory/results/doorbell/test_*.py`. This list is
-     fixed in the desk's code, never taken from a hand-off or the repo;
+     `projects/agent-factory/results/doorbell/secretary-doorbell`, a test
+     `projects/agent-factory/results/doorbell/test_*.py`, or a file ending
+     in `.md` that is no runbook: not one whose file name starts with
+     `runbook` (`runbook.md`, `runbook-x.md`, any case), nor one in a folder
+     whose name does, because a runbook can carry a step by hand. This list
+     is fixed in the desk's code, never taken from a hand-off or the repo;
   5. the update state (see "VM 100 update") is not unknown, and GitHub's
      compare of `<merge commit>...<installedCommit>` says `ahead` or
      `identical`: the installed commit contains the merge commit.
@@ -267,9 +269,11 @@ link the desk made up.
   the live state says (unknown after a restart of the desk or while VM 100
   is down) and also when the hand-off is no longer among the comments read
   (after 30 days). The record no longer counts when `needs-install` is set
-  again after it, or when the item names another merge commit: then the
-  rows below apply again. A missing or unreadable file is nothing
-  recorded.
+  again after it, when the item names another merge commit, or when the
+  bot's newest hand-off among the comments read is newer than the record
+  and doesn't go through the updater (1–4 don't hold for it: a later
+  install by hand on the same item): then the rows below apply again. A
+  missing or unreadable file is nothing recorded.
 
   When 1–4 hold and GitHub says 5 doesn't yet (`behind` or `diverged`), the
   row is `VM 100 updater: install <repo>#<n> — <title>`, with `meta`

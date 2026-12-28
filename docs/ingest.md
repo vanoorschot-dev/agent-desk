@@ -211,11 +211,15 @@ How the desk reads it:
   held for it (see "Installs through the updater" in `agent-desk-feed.md`),
   while the state was believed. The desk then records it (repo, number,
   merge commit and when) in `/data/updater-installs.json`, written whole
-  and then renamed so a crash never leaves half a file, and treats it as
-  done from then on, also when the state turns unknown later (a restart of
-  the desk, VM 100 down) or the hand-off is older than the comments the
-  desk reads (30 days). A missing or unreadable file means nothing is
-  recorded; an unreadable one is logged.
+  to a temporary file of its own and then renamed so a crash never leaves
+  half a file, one save after the other, and treats it as done from then
+  on, also when the state turns unknown later (a restart of the desk,
+  VM 100 down) or the hand-off is older than the comments the desk reads
+  (30 days). A newer hand-off by the bot that doesn't go through the
+  updater (a later install by hand), the label set again, or another merge
+  commit ends the record. Which files a pull request may change for this
+  (no runbook among them) is in `agent-desk-feed.md`. A missing or
+  unreadable file means nothing is recorded; an unreadable one is logged.
 - Only the owner feed shows the state (`vmUpdate`, see
   `agent-desk-feed.md`). A new state rebuilds and pushes only the owner
   feed, and so does the moment a state turns unknown: the public feed and
