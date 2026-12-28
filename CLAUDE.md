@@ -12,7 +12,10 @@ Feed service for the agent desk on sebaslive.xyz. Read README.md first.
   Any change to the feed gets a test that checks the public version.
 - Never filter in the page: the server decides public or full.
 - Full feed only for a verified Access token with Sebastiaan's email.
-  Ingest only for the exporter's service token. Don't loosen these checks.
+  `ingest` and `ingest/events` only for the exporter's token;
+  `ingest/vm-update` only for the VM 100 updater's own token
+  (`VM_UPDATE_SERVICE_CLIENT_ID`), never the exporter's. Don't loosen these
+  checks.
 - No secrets in code, tests or logs. Settings come from the environment.
 - The feed format is shared with HobbyHub (`docs/agent-desk-feed.md` there).
   A change to it is a change in both repos.
