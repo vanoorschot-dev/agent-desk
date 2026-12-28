@@ -613,6 +613,55 @@ test("a red gate is the Secretary's to fix, in the owner feed only", () => {
   assert.doesNotMatch(JSON.stringify(pub), /link-pilot|#904|Closes/)
 })
 
+test('without the gate: the merge row sends him to the verdicts on the card, in the owner feed only', () => {
+  const sha = 'b'.repeat(40)
+  // the hand-off on a private issue names the public repo's pull request on its "Merge here:" line
+  const issue = conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, botFirstLine: handOff, reviewedSha: sha, mergeHere: 'sebastiaanvanoorschot/hobbyhub#12' })
+  const pr = (over = {}) => conversation({ kind: 'pr', number: 12, title: 'Fix the page', url: 'u12', createdAt: ago(20), head: 'vanoorschot-assistant:page', headSha: sha, gated: false, bySecretary: true, ...over })
+  const inp = waitingInput([issue], [pr()])
+  const f = buildFeed('owner', inp)
+  assert.deepEqual(f.waiting, [
+    { kind: 'merge', title: 'Merge PR HobbyHub#12 — Fix the page', meta: 'HobbyHub has no review gate · check the verdicts on link-pilot#901 first', at: ago(20), url: 'u12', action: 'Merge' }
+  ])
+  assert.deepEqual(f.fixing, [])
+  assert.equal(f.stats.waiting, 1)
+  const draft = buildFeed('owner', waitingInput([issue], [pr({ draft: true })]))
+  assert.equal(draft.waiting[0].meta, 'HobbyHub has no review gate · check the verdicts on link-pilot#901 first · a draft: click Ready for review, then merge')
+  // another head commit: held under the Secretary, with the reason
+  const moved = buildFeed('owner', waitingInput([issue], [pr({ headSha: 'c'.repeat(40) })]))
+  assert.deepEqual(moved.waiting, [])
+  assert.deepEqual(moved.held, [{ text: 'merge PR HobbyHub#12: its head commit is not the one reviewed', at: ago(20), url: 'u12' }])
+
+  const pub = buildFeed('public', inp)
+  assert.deepEqual(pub.waiting, [])
+  assert.deepEqual(pub.held, [])
+  assert.deepEqual(pub.fixing, [])
+  assert.equal(pub.stats.waiting, 1)
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
+  assert.doesNotMatch(JSON.stringify(pub), /link-pilot|#901|Make a PR|verdicts|review gate/)
+})
+
+test("a hand-off the desk can't place: a row to look at the card, in the owner feed only", () => {
+  const inp = waitingInput([conversation({ number: 901, title: 'Make a PR', url: 'u901', labelled: true, labelAt: ago(50), handedOff: true, botFirstLine: handOff, botCommentUrl: 'c1' })])
+  const f = buildFeed('owner', inp)
+  assert.deepEqual(f.waiting, [
+    { kind: 'card', title: "Look at link-pilot#901: handed off, but the desk can't tell your step", meta: 'Make a PR', at: ago(50), url: 'u901', action: 'Card' }
+  ])
+  assert.equal(f.stats.waiting, 1)
+  assert.equal(agent(f, 'me').status, '1 waiting')
+  // its card In progress: held under the Secretary
+  inp.snapshot.board = { cards: [], inProgress: ['vanoorschot-dev/link-pilot#901'] }
+  assert.deepEqual(buildFeed('owner', inp).held.map((h) => h.text), ['look at link-pilot#901: the Secretary is still working on it (card In progress)'])
+  inp.snapshot.board = null
+
+  const pub = buildFeed('public', inp)
+  assert.deepEqual(pub.waiting, [])
+  assert.deepEqual(pub.held, [])
+  assert.equal(pub.stats.waiting, 1)
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
+  assert.doesNotMatch(JSON.stringify(pub), /"card"|Look at|link-pilot|#901|Make a PR|u901/)
+})
+
 test('a hand-off link to a private repo in a public repo issue stays out of the public feed', () => {
   // The hand-off on a public repo's issue points to a private repo's compare
   // page (readRepo would not believe it there, but the feed may not rely on that).

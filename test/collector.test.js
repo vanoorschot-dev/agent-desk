@@ -351,9 +351,9 @@ test('from empty, a desk like the live one gives a public feed without private n
   ])
   assert.equal(owner.waiting[0].url, openLink('webserver', 'route', 911))
   assert.doesNotMatch(JSON.stringify(pub), /quick_pull|compare|webserver|link-pilot/)
-  // the Secretary's pull requests without a gate are hers, in the owner feed only;
-  // agent-desk has no review gate, so its status isn't even read
-  assert.deepEqual(owner.fixing.map((f) => f.text), ['fixing PR assistant#902: head commit unknown', 'fixing PR agent-desk#10: no review-gate status yet'])
+  // the Secretary's pull requests without a green gate are hers, in the owner feed only;
+  // agent-desk has no review gate, so its status isn't even read and its pull request isn't hers to fix
+  assert.deepEqual(owner.fixing.map((f) => f.text), ['fixing PR assistant#902: head commit unknown'])
   assert.deepEqual(pub.fixing, [])
   assert.match(owner.map.agents.find((a) => a.id === 'assistant').status, /^queued: your comment on assistant#901/)
   assert.equal(pub.stats.waiting, 3)

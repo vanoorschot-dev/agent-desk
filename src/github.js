@@ -238,6 +238,11 @@ const cutTo = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 // The Secretary's hand-off: a comment whose first line is the READY TO MERGE
 // line the review gate reads.
 const isHandOff = (body) => firstLine(body).startsWith('READY TO MERGE:')
+// The commit the reviewer checked: the full sha right after "READY TO
+// MERGE:" (`READY TO MERGE: <sha> · reviewer APPROVE · …`); null when that
+// word is no full sha.
+const READY_SHA = /^READY TO MERGE:[ \t]+([0-9a-f]{40})(?![0-9A-Za-z])/
+const reviewedShaIn = (body) => firstLine(body).match(READY_SHA)?.[1] ?? null
 
 // In a hand-off, the link to open the pull request is the first non-empty
 // line below the last line with these words (the text above it may quote them).
@@ -602,8 +607,9 @@ export async function openBlockers(gh, fullName, number) {
 // or the whole repo failing to load.
 const blockersOrUnknown = (gh, fullName, number) => openBlockers(gh, fullName, number).catch(() => null)
 
-// Whether the review gate runs in a repo. Elsewhere a pull request never
-// gets a Merge row, whatever status it has.
+// Whether the review gate runs in a repo. Elsewhere no status counts: a
+// pull request there gets a Merge row only from its hand-off, when its head
+// is the commit that was reviewed (src/waiting.js).
 const gateRuns = (fullName, config) => config.gateRepos.some((r) => r.toLowerCase() === fullName.toLowerCase())
 
 // What one open issue or pull request's conversation says: when the label
@@ -621,7 +627,7 @@ async function readConversation(gh, base, owner, item, repo, config, now) {
     item.labelled ? gh.getNewest(`${base}/issues/${item.number}/events?per_page=100`, owner) : [],
     gh.getNewest(commentsPath(base, item.number, now), owner),
     item.kind === 'pr' ? gh.getNewest(`${base}/pulls/${item.number}/reviews?per_page=100`, owner) : [],
-    item.kind === 'pr' && item.fromTeam && gateRuns(repo.fullName, config) ? readGate(gh, base, owner, item.headSha) : null
+    item.kind === 'pr' && item.fromTeam && item.gated ? readGate(gh, base, owner, item.headSha) : null
   ])
   // Only her newest comment counts: once she asks something after a
   // hand-off, the hand-off and its link are no longer the next step.
@@ -639,6 +645,11 @@ async function readConversation(gh, base, owner, item, repo, config, now) {
     botFirstLine: botComment ? cutTo(firstLine(botComment.body), LINE_LENGTH) : null,
     handedOff,
     compare: handedOff ? handOffCompare(botComment.body, repo, config.assistantLogin, item.number) : null,
+    // For a pull request in a repo without the review gate: the commit the
+    // hand-off was reviewed at, and its "Merge here:" pull request (an item
+    // key), each null when the hand-off doesn't give it.
+    reviewedSha: handedOff ? reviewedShaIn(botComment.body) : null,
+    mergeHere: handedOff ? (mergeHereIn(linesOf(botComment.body))?.pull ?? null) : null,
     steps,
     blockedBy,
     gate,
@@ -671,6 +682,8 @@ function pullItem(pr, issue, repo, config) {
     head,
     headSha: pr?.head?.sha ?? null,
     closes: closedBy(pr?.body, repo),
+    // Whether the review gate runs in its repo (GATE_REPOS).
+    gated: gateRuns(repo.fullName, config),
     fromTeam,
     // The Secretary's work: a team pull request from a branch of the bot's
     // fork (on the private repos Sebastiaan opens it for her).
@@ -844,7 +857,7 @@ async function readConversations(gh, base, owner, repo, openPulls, config, now, 
   const labelledItem = (i) =>
     i.pull_request
       ? pullItem(pullByNumber.get(i.number), i, repo, config)
-      : { kind: 'issue', number: i.number, title: i.title, url: i.html_url, createdAt: i.created_at, labelled: true, draft: false, head: null, headSha: null, closes: [], fromTeam: false, bySecretary: false }
+      : { kind: 'issue', number: i.number, title: i.title, url: i.html_url, createdAt: i.created_at, labelled: true, draft: false, head: null, headSha: null, closes: [], gated: false, fromTeam: false, bySecretary: false }
   const items = [
     ...labelled.map(labelledItem),
     ...openPulls

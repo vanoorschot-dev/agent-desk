@@ -230,10 +230,13 @@ test('reads a private repo: tasks, merged work, PA commits, the runner', async (
     botFirstLine: 'Started.',
     handedOff: false,
     compare: null,
+    reviewedSha: null,
+    mergeHere: null,
     // no hand-off: no steps, and what blocks it isn't read
     steps: null,
     blockedBy: [],
     gate: null,
+    gated: false,
     ownerAnsweredAt: ago(20),
     fromTeam: false,
     bySecretary: false
@@ -362,6 +365,35 @@ test('a hand-off whose compare link is no good, or not below "Open the pull requ
   const none = await readOneIssue({ comments: [byBot(`${READY}\nMerge here: https://github.com/vanoorschot-dev/link-pilot/pull/9`)] })
   assert.equal(none.conversations[0].handedOff, true)
   assert.equal(none.conversations[0].compare, null)
+})
+
+test('a hand-off gives the commit it was reviewed at and its "Merge here:" pull request', async () => {
+  const merge = 'Merge here: https://github.com/vanoorschot-dev/agent-desk/pull/12'
+  const c = (await readOneIssue({ comments: [byBot(`${READY}\n${merge}\n\nText.`)] })).conversations[0]
+  assert.equal(c.reviewedSha, 'a'.repeat(40))
+  assert.equal(c.mergeHere, 'vanoorschot-dev/agent-desk#12')
+  // no full sha right after the words: none, though still a hand-off
+  for (const first of ['READY TO MERGE: abc1234 · reviewer APPROVE', `READY TO MERGE: ${'A'.repeat(40)} · reviewer APPROVE`, `READY TO MERGE: ${'a'.repeat(41)} · reviewer APPROVE`, 'READY TO MERGE: see below']) {
+    const r = (await readOneIssue({ comments: [byBot(`${first}\n${merge}`)] })).conversations[0]
+    assert.equal(r.handedOff, true)
+    assert.equal(r.reviewedSha, null)
+  }
+  // a question after it: neither counts
+  const asked = (await readOneIssue({ comments: [byBot(`${READY}\n${merge}`, 50), byBot('Which port?', 10, 'c2')] })).conversations[0]
+  assert.deepEqual([asked.reviewedSha, asked.mergeHere], [null, null])
+})
+
+test('a pull request knows whether the review gate runs in its repo; without it the gate is not read', async () => {
+  const pull = { number: 912, state: 'open', title: 'Example change', html_url: 'u912', user: { login: BOT }, created_at: ago(20), updated_at: ago(5), labels: [], body: '', head: { label: `${BOT}:b912`, sha: 'b'.repeat(40) } }
+  const calls = []
+  const gated = (await readOneIssue({ pulls: [pull], calls })).conversations.find((c) => c.number === 912)
+  assert.equal(gated.gated, true)
+  assert.ok(calls.some((p) => p.includes('/statuses')))
+  const without = []
+  const plain = (await readOneIssue({ pulls: [pull], calls: without, config: { ...cfg, gateRepos: [] } })).conversations.find((c) => c.number === 912)
+  assert.equal(plain.gated, false)
+  assert.equal(plain.gate, null)
+  assert.equal(without.some((p) => p.includes('/statuses')), false)
 })
 
 test('a question after the hand-off: the hand-off and its link no longer count', async () => {
