@@ -99,9 +99,12 @@ const installRefs = (line) => [line.item, ...line.also].map(ref).join(' and ')
 // (`url` and `action` null): the desk never makes a link up itself.
 const STEPS = {
   // Without the gate, the hand-off (`line.handOff`) whose reviewed commit is
-  // the head brought it here, and its issue holds the verdicts.
+  // the head brought it here, and its item holds the verdicts. The desk reads
+  // GitHub only now and then, so the row names that commit to compare.
   merge: (item, line) => {
-    const why = line.handOff ? `${item.repo.name} has no review gate · check the verdicts on ${ref(line.handOff)} first` : `review-gate green · check the verdicts on ${verdictsOn(item)} first`
+    const why = line.handOff
+      ? `${item.repo.name} has no review gate · check the verdicts on ${ref(line.handOff)} first · merge only if the newest commit is ${line.handOff.reviewedSha.slice(0, 7)}`
+      : `review-gate green · check the verdicts on ${verdictsOn(item)} first`
     return {
       title: `Merge PR ${ref(item)} — ${item.title}`,
       meta: `${why}${item.draft ? ' · a draft: click Ready for review, then merge' : ''}`,

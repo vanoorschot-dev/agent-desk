@@ -178,7 +178,7 @@ order):
 
 | `kind` | When | `title` starts with | `action` | `url` |
 |---|---|---|---|---|
-| `merge` | An open pull request by the bot or Sebastiaan, in a repo where the review gate runs, whose commit status `review-gate` on its head commit, set by `github-actions[bot]`, is `success`. `meta` says `review-gate green · check the verdicts on <repo>#<n> first`, with the issue of its first closing reference (the one the gate reads), or `the pull request` when it has none. In a repo where the gate doesn't run: the pull request of a hand-off without a `Your steps:` block (or with every step done) on an issue with the label, or on the labelled pull request itself, when its head commit is exactly the full sha on the hand-off's `READY TO MERGE:` line (see "Without the review gate" below); `meta` then says `<repo> has no review gate · check the verdicts on <repo>#<n> first`, with the item that has the hand-off. A draft too: `meta` then also says to click Ready for review first. | `Merge PR` | `Merge` | the pull request |
+| `merge` | An open pull request by the bot or Sebastiaan, in a repo where the review gate runs, whose commit status `review-gate` on its head commit, set by `github-actions[bot]`, is `success`. `meta` says `review-gate green · check the verdicts on <repo>#<n> first`, with the issue of its first closing reference (the one the gate reads), or `the pull request` when it has none. In a repo where the gate doesn't run: the pull request of a hand-off without a `Your steps:` block (or with every step done) on an issue with the label, or on the labelled pull request itself, when its head commit is exactly the full sha on the hand-off's `READY TO MERGE:` line (see "Without the review gate" below); `meta` then says `<repo> has no review gate · check the verdicts on <repo>#<n> first · merge only if the newest commit is <sha>`, with the item that has the hand-off and the first 7 characters of its sha. A draft too: `meta` then also says to click Ready for review first. | `Merge PR` | `Merge` | the pull request |
 | `open` | An issue with the label whose newest bot comment is the hand-off (its first line starts with `READY TO MERGE:`), that hand-off has a compare link, and no pull request is open for it yet | `Open the pull request for` | `Open PR` | the link from the hand-off, exactly as written (see below) |
 | `step` | An issue with the label whose newest bot comment is the hand-off, and that hand-off has a `Your steps:` block (see below): its first step GitHub doesn't show as done. It takes the place of the issue's `open` or `merge` row. It may have a second button, `lookFirst` (see "Look first" below). | the step's own words from the hand-off; `meta` is `step <n> of <count> in the hand-off on <repo>#<n> — <title>` | `Open` | the step's link (see below) |
 | `answer` | Anything with the label whose newest bot comment is not the hand-off | `Answer <repo>#<n> — <first line of that comment>` (the item's title when the bot has no comment); `meta` is the item's title | `Answer` | the bot's newest comment (the item if there is none) |
@@ -205,9 +205,14 @@ link the desk made up.
     hand-off by the bot in the last 30 days of comments: `no hand-off yet`;
   - for `step`: its pull request was closed without merging, or its review
     gate isn't green yet (see "Your steps");
-  - for `merge` in a repo without the gate: its head commit is another one
-    than the sha on the hand-off's `READY TO MERGE:` line, or that line has
-    no full sha: `its head commit is not the one reviewed`.
+  - for `merge` in a repo without the gate: another labelled item on the
+    row (the pull request itself, or an issue it closes, which the merge
+    closes too) has a question as the bot's newest comment:
+    `<repo>#<n> has a question first` (its `answer` row stays his), or a
+    hand-off with another sha: `<repo>#<n> has another hand-off`; or its
+    head commit is another one than the sha on the hand-off's
+    `READY TO MERGE:` line, or that line has no full sha:
+    `its head commit is not the one reviewed`.
 
   An `answer` row is never held: answering is what the Secretary waits for.
 - **One install at a time.** Items with `needs-install` whose runbook link
@@ -322,16 +327,21 @@ link the desk made up.
   below `READY TO MERGE:`, read as for "Look first" below) when that one is
   open; without one there, for one of its own pull requests (one that
   closes it, or from the branch of its compare link). That pull request
-  must be opened by the bot or Sebastiaan (a stranger's never gives a
-  `merge` row) and must be in a repo without the gate. Its head commit
+  must be opened by the bot or Sebastiaan from a branch on the bot's fork
+  (`vanoorschot-assistant:…`, also when Sebastiaan opened it from the
+  compare link); one from another branch, or a stranger's, never gives a
+  `merge` row. It must be in a repo without the gate. Its head commit
   must be exactly the 40-character sha right after `READY TO MERGE:`;
-  otherwise the row is `held` (above). The issue may be in another repo
+  otherwise the row is `held` (above). The desk reads GitHub only now and
+  then, so `meta` names the first 7 characters of that sha to compare
+  before merging. The issue may be in another repo
   than the pull request, so a public repo's pull request can be merged from
   a hand-off on a private issue; the row's `meta` names that issue. In a
   private repo the hand-off first gives the `open` row; once a pull request
   from its compare branch is open, the `merge` row. A pull request with the
   label and the hand-off on itself is its own: its head must be the sha of
-  its own hand-off. After the merge the pull request is no longer open and
+  its own hand-off, and that hand-off must have no step still to do (then
+  the `card` row). After the merge the pull request is no longer open and
   its `merge` row is gone; an issue in another repo that is still open then
   shows a `card` row until the Secretary posts her next comment or the
   issue is closed.

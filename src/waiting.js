@@ -4,8 +4,8 @@
 // A line is something he can do now, without waiting for anything. Each line
 // is one action, in this order:
 //   merge    an open team pull request whose review gate is green; in a repo
-//            without the gate, the one a hand-off names whose head commit is
-//            the one reviewed
+//            without the gate, the Secretary's one a hand-off names whose
+//            head commit is the one reviewed
 //   open     the Secretary's hand-off has a compare link, and no pull request
 //            is open for it yet
 //   step     the hand-off lists his steps ("Your steps:"): the first one
@@ -25,8 +25,9 @@
 //   card is In progress, an earlier install comes first, (an install) there
 //   is no hand-off yet, (a step) its pull request was closed without
 //   merging or its review gate isn't green yet, or (a merge without the
-//   gate) its head commit is not the one reviewed. An answer is never held:
-//   answering is what she waits for.
+//   gate) its head commit is not the one reviewed, or another labelled
+//   issue it closes has a question or another hand-off. An answer is never
+//   held: answering is what she waits for.
 // - A hand-off whose pull request has no green gate is not his yet: the
 //   Secretary's own pull requests in a repo with the gate and without a
 //   green gate are her list, `fixing`, with the gate's reason.
@@ -57,14 +58,28 @@ function pullsOf(issue, pulls) {
   return pulls.filter((p) => p.fromTeam && (p.closes.includes(issue.key) || (issue.compare?.head && p.repoKey === issue.repoKey && p.head === issue.compare.head)))
 }
 
-// The open team pull request in a repo without the review gate that a
-// handed-off item is for. A pull request with the hand-off on itself is its
-// own. For an issue: the one on its "Merge here:" line when that one is
-// open, or else one of pullsOf. Null when there is none.
+// The Secretary's open pull request (its branch on the bot's fork:
+// `bySecretary`) in a repo without the review gate that a handed-off item is
+// for. A pull request with the hand-off on itself is its own, unless that
+// hand-off has a step still to do (then the desk can't tell). For an issue:
+// the one on its "Merge here:" line when that one is open, or else one of
+// pullsOf. Null when there is none.
 function ungatedPullOf(handOff, pulls) {
-  if (handOff.kind === 'pr') return handOff.fromTeam && !handOff.gated ? handOff : null
+  const mergeable = (p) => p.bySecretary && !p.gated
+  if (handOff.kind === 'pr') return mergeable(handOff) && !handOff.steps?.current ? handOff : null
   const named = pulls.filter((p) => p.key === handOff.mergeHere)
-  return (named.length ? named : pullsOf(handOff, pulls)).find((p) => p.fromTeam && !p.gated) ?? null
+  return (named.length ? named : pullsOf(handOff, pulls)).find(mergeable) ?? null
+}
+
+// Why another labelled item on the merge line (the pull request itself, or
+// an issue it closes, which the merge closes too) keeps it from being merged
+// now. Null when none does.
+function otherItemWaits(handOff, items) {
+  const others = items.filter((i) => i.labelled && i.key !== handOff.key)
+  const asking = others.find((i) => !i.handedOff)
+  if (asking) return `${itemRef(asking)} has a question first`
+  const other = others.find((i) => i.reviewedSha !== handOff.reviewedSha)
+  return other ? `${itemRef(other)} has another hand-off` : null
 }
 
 // The pull requests a handed-off item stands or falls with: for an issue its
@@ -205,15 +220,19 @@ export function nextSteps(repos, board = null) {
   // item with the hand-off (`handOff`, an issue or the pull request itself)
   // holds the verdicts and goes on the line.
   const handOffs = items.filter((c) => c.labelled && c.handedOff)
-  for (const handOff of handOffs.filter((h) => !done.has(h.key))) {
+  // A pull request's own hand-off first: it is about that very commit.
+  const pullsFirst = [...handOffs].sort((a, b) => (b.kind === 'pr') - (a.kind === 'pr'))
+  for (const handOff of pullsFirst.filter((h) => !done.has(h.key))) {
     const pr = ungatedPullOf(handOff, pulls)
     if (!pr || done.has(pr.key)) continue
     const issues = labelledIssues.filter((i) => pullsOf(i, [pr]).length)
-    // by key, so a pull request with its own hand-off is there once
-    const members = [...new Map([pr, handOff, ...issues].map((m) => [m.key, m])).values()]
+    // By key, so a pull request with its own hand-off is there once. A
+    // labelled item with a question keeps its own answer line.
+    const members = [...new Map([pr, handOff, ...issues].filter((m) => !m.labelled || m.handedOff).map((m) => [m.key, m])).values()]
     for (const m of members) done.add(m.key)
     const reviewed = Boolean(handOff.reviewedSha) && pr.headSha === handOff.reviewedSha
-    results.push(settle({ action: 'merge', item: pr, handOff, closes: issues, waitsFor: reviewed ? null : NOT_REVIEWED }, members, inProgress))
+    const waits = otherItemWaits(handOff, [pr, ...issues]) ?? (reviewed ? null : NOT_REVIEWED)
+    results.push(settle({ action: 'merge', item: pr, handOff, closes: issues, waitsFor: waits }, members, inProgress))
   }
 
   for (const item of items.filter((c) => c.labelled && !done.has(c.key))) {

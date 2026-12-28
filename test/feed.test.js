@@ -614,7 +614,7 @@ test("a red gate is the Secretary's to fix, in the owner feed only", () => {
 })
 
 test('without the gate: the merge row sends him to the verdicts on the card, in the owner feed only', () => {
-  const sha = 'b'.repeat(40)
+  const sha = `b1c2d3e${'0'.repeat(33)}`
   // the hand-off on a private issue names, on its "Merge here:" line, the
   // pull request of a public repo of the org where the gate doesn't run
   const issue = conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, botFirstLine: handOff, reviewedSha: sha, mergeHere: 'vanoorschot-dev/agent-desk#12' })
@@ -627,12 +627,13 @@ test('without the gate: the merge row sends him to the verdicts on the card, in 
   const inp = deskInput(pr())
   const f = buildFeed('owner', inp)
   assert.deepEqual(f.waiting, [
-    { kind: 'merge', title: 'Merge PR agent-desk#12 — Fix the feed', meta: 'agent-desk has no review gate · check the verdicts on link-pilot#901 first', at: ago(20), url: 'u12', action: 'Merge' }
+    // the first 7 characters of the reviewed commit, to compare before merging
+    { kind: 'merge', title: 'Merge PR agent-desk#12 — Fix the feed', meta: 'agent-desk has no review gate · check the verdicts on link-pilot#901 first · merge only if the newest commit is b1c2d3e', at: ago(20), url: 'u12', action: 'Merge' }
   ])
   assert.deepEqual(f.fixing, [])
   assert.equal(f.stats.waiting, 1)
   const draft = buildFeed('owner', deskInput(pr({ draft: true })))
-  assert.equal(draft.waiting[0].meta, 'agent-desk has no review gate · check the verdicts on link-pilot#901 first · a draft: click Ready for review, then merge')
+  assert.equal(draft.waiting[0].meta, 'agent-desk has no review gate · check the verdicts on link-pilot#901 first · merge only if the newest commit is b1c2d3e · a draft: click Ready for review, then merge')
   // another head commit: held under the Secretary, with the reason
   const moved = buildFeed('owner', deskInput(pr({ headSha: 'c'.repeat(40) })))
   assert.deepEqual(moved.waiting, [])
@@ -644,7 +645,7 @@ test('without the gate: the merge row sends him to the verdicts on the card, in 
   assert.deepEqual(pub.fixing, [])
   assert.equal(pub.stats.waiting, 1)
   assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
-  assert.doesNotMatch(JSON.stringify(pub), /link-pilot|#901|Make a PR|verdicts|review gate/)
+  assert.doesNotMatch(JSON.stringify(pub), /link-pilot|#901|Make a PR|verdicts|review gate|b1c2d3e/)
 })
 
 test("a hand-off the desk can't place: a row to look at the card, in the owner feed only", () => {

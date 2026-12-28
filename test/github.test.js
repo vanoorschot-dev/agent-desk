@@ -394,6 +394,12 @@ test('a pull request knows whether the review gate runs in its repo; without it 
   assert.equal(plain.gated, false)
   assert.equal(plain.gate, null)
   assert.equal(without.some((p) => p.includes('/statuses')), false)
+  // Sebastiaan opens it from the hand-off's compare link: still the Secretary's
+  // branch on the bot's fork; from a branch of his own it isn't hers
+  const opened = { ...pull, user: { login: cfg.ownerLogin } }
+  const own = { ...opened, number: 913, head: { label: 'vanoorschot-dev:his-branch', sha: 'c'.repeat(40) } }
+  const both = (await readOneIssue({ pulls: [opened, own], config: { ...cfg, gateRepos: [] } })).conversations
+  assert.deepEqual(both.filter((c) => c.kind === 'pr').map((c) => [c.number, c.fromTeam, c.bySecretary]), [[912, true, true], [913, true, false]])
 })
 
 test('a question after the hand-off: the hand-off and its link no longer count', async () => {
