@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createCollector } from '../src/collector.js'
 import { createEventStore } from '../src/events.js'
 import { assertNoPrivateNames } from '../src/feed.js'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createUpdaterDoneStore } from '../src/updaterdone.js'
@@ -506,7 +506,8 @@ const UPDATER_HAND_OFF = [
 // The updater repo with one merged install #901 the updater may do.
 // `compare` is GitHub's status of merge...<later commit>, or an Error, or a
 // function of the later commit giving either; `calls` collects a 'compare'
-// per compare asked; `comments` and `labelAt` (minutes ago) are #901's.
+// per compare asked; `comments` and `labelAt` (minutes ago) are #901's;
+// `files` are the files its pull request changed.
 function updaterGh(state) {
   const base = '/repos/vanoorschot-dev/assistant'
   const routes = [
@@ -520,8 +521,8 @@ function updaterGh(state) {
     [`${base}/issues?state=all&labels=needs-install`, () => [{ number: 901, state: 'closed', title: 'Updater change', html_url: 'u901', created_at: ago(900), closed_at: ago(30) }]],
     [`${base}/issues/901/comments`, () => state.comments ?? [{ user: { login: 'vanoorschot-assistant' }, body: UPDATER_HAND_OFF, created_at: ago(40) }]],
     [`${base}/issues/901/events`, () => [{ event: 'labeled', label: { name: 'needs-install' }, created_at: ago(state.labelAt ?? 35) }]],
-    [`${base}/pulls/950/files`, () => [{ filename: 'projects/agent-factory/results/doorbell/secretary-doorbell' }]],
-    [`${base}/pulls/950`, () => ({ number: 950, merged_at: ago(30), merge_commit_sha: MERGE, body: 'Closes #901', changed_files: 1 })],
+    [`${base}/pulls/950/files`, () => state.files ?? [{ filename: 'projects/agent-factory/results/doorbell/secretary-doorbell' }]],
+    [`${base}/pulls/950`, () => ({ number: 950, merged_at: ago(30), merge_commit_sha: MERGE, body: 'Closes #901', changed_files: state.files?.length ?? 1 })],
     [`${base}/actions/runs`, () => ({ workflow_runs: [] })],
     [`${base}/`, () => []],
     [base, () => ({ private: true })]
@@ -538,8 +539,8 @@ function updaterGh(state) {
 // as the updater sends it), after one run. Its records of installs done
 // are in `dataDir` (in memory without one), read at the start as the
 // service does.
-async function updaterCollector({ compare = 'ahead', update = { state: 'installed', installedCommit: INSTALLED, checkedAt: ago(1) }, onFeeds, dataDir = null, log = logLines() } = {}) {
-  const state = { compare, calls: [] }
+async function updaterCollector({ compare = 'ahead', update = { state: 'installed', installedCommit: INSTALLED, checkedAt: ago(1) }, onFeeds, dataDir = null, log = logLines(), files } = {}) {
+  const state = { compare, calls: [], files }
   const vmUpdate = createVmUpdateStore()
   if (update) vmUpdate.save(parseVmUpdate(JSON.stringify(vmUpdateBody(update))))
   const updaterDone = createUpdaterDoneStore(dataDir, log)
@@ -559,6 +560,14 @@ test('an install the updater did (the installed commit contains its merge) leave
     // the public feed counts it no more either
     assert.equal(c.state.feeds.public.stats.waiting, 0)
   }
+})
+
+test('a pull request that also changed a runbook is installed by hand, whatever the update state', async () => {
+  const files = [{ filename: 'projects/agent-factory/results/doorbell/secretary-doorbell' }, { filename: 'projects/x/results/y/runbook.md' }]
+  const { c, state } = await updaterCollector({ files })
+  assert.equal(c.state.snapshot.repos[0].installs[0].updater, null)
+  assert.equal(installTitle(c), 'Desktop session: install assistant#901 by hand')
+  assert.deepEqual(state.calls, [])
 })
 
 test('not contained yet (behind, diverged): the row waits for the updater and his passkey', async () => {
@@ -639,6 +648,20 @@ test('the record of an install the updater did survives a restart of the desk', 
   assert.deepEqual(JSON.parse(await readFile(join(dataDir, 'updater-installs.json'), 'utf8')).items, [{ repo: 'vanoorschot-dev/assistant', number: 901, mergeCommit: MERGE, at: new Date(NOW).toISOString() }])
 })
 
+test('two records saved at once both reach the file, without a temporary file left', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'done-'))
+  const store = createUpdaterDoneStore(dataDir)
+  await Promise.all([
+    store.record([{ repo: 'vanoorschot-dev/assistant', number: 901, mergeCommit: MERGE }], NOW),
+    store.record([{ repo: 'vanoorschot-dev/assistant', number: 902, mergeCommit: INSTALLED }], NOW)
+  ])
+  const restarted = createUpdaterDoneStore(dataDir)
+  await restarted.load()
+  assert.equal(restarted.isDone('vanoorschot-dev/assistant', { number: 901, updater: null }), true)
+  assert.equal(restarted.isDone('vanoorschot-dev/assistant', { number: 902, updater: null }), true)
+  assert.deepEqual(await readdir(dataDir), ['updater-installs.json'])
+})
+
 test('a missing or unreadable record file means nothing recorded: the hand row as before', async () => {
   const missing = await mkdtemp(join(tmpdir(), 'done-'))
   const first = await updaterCollector({ dataDir: missing, update: null })
@@ -663,6 +686,22 @@ test('the install label set again after the record brings the row back by hand',
   state.labelAt = -10 // ten minutes after the record
   await c.run(NOW + LATER)
   assert.equal(installTitle(c), 'Desktop session: install assistant#901 by hand')
+})
+
+test('a newer hand-off by hand after the record brings the row back by hand; one through the updater does not', async () => {
+  const { c, state } = await updaterCollector()
+  assert.equal(installTitle(c), null)
+  const first = { user: { login: 'vanoorschot-assistant' }, body: UPDATER_HAND_OFF, created_at: ago(40) }
+  // the issue reopened, a second change merged, handed off five minutes after the record; the label is unchanged
+  const byHand = UPDATER_HAND_OFF.replace('\nInstall by: updater', '')
+  state.comments = [first, { user: { login: 'vanoorschot-assistant' }, body: byHand, created_at: ago(-5) }]
+  await c.run(NOW + LATER)
+  assert.equal(c.state.snapshot.repos[0].installs[0].updater, null)
+  assert.equal(installTitle(c), 'Desktop session: install assistant#901 by hand')
+  // the same newer hand-off through the updater, for the recorded merge: still done
+  state.comments = [first, { ...first, created_at: ago(-5) }]
+  await c.run(NOW + LATER)
+  assert.equal(installTitle(c), null)
 })
 
 test('the public count does not change when the update state turns unknown', async () => {

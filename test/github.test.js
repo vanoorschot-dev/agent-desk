@@ -867,9 +867,9 @@ test('items with the install label whose change is in, with the runbook step fro
   const r = await readRepo(gh, 'vanoorschot-dev/link-pilot', cfg, NOW)
   assert.deepEqual(r.installs, [
     // not in the updater's repo: installed by hand
-    { kind: 'issue', number: 931, title: 'Example install', url: 'u931', createdAt: ago(900), mergedAt: ago(65), labelAt: ago(60), runbook: step, handedOff: true, blockedBy: [], updater: null },
+    { kind: 'issue', number: 931, title: 'Example install', url: 'u931', createdAt: ago(900), mergedAt: ago(65), labelAt: ago(60), runbook: step, handedOff: true, handOffAt: ago(70), blockedBy: [], updater: null },
     // the bot's comment is no hand-off
-    { kind: 'pr', number: 932, title: 'Example change', url: 'u932', createdAt: ago(800), mergedAt: ago(40), labelAt: null, runbook: null, handedOff: false, blockedBy: [], updater: null }
+    { kind: 'pr', number: 932, title: 'Example change', url: 'u932', createdAt: ago(800), mergedAt: ago(40), labelAt: null, runbook: null, handedOff: false, handOffAt: null, blockedBy: [], updater: null }
   ])
 })
 
@@ -1294,7 +1294,13 @@ test('condition 4: the pull request changed only files the updater may install',
     'a test elsewhere': [{ filename: 'projects/agent-factory/results/test_doorbell.py' }],
     'a test in a folder below': [{ filename: 'projects/agent-factory/results/doorbell/sub/test_x.py' }],
     'renamed from another file': [{ filename: 'docs/old-script.md', previous_filename: 'scripts/run.sh', status: 'renamed' }],
-    'no name': [{}]
+    'no name': [{}],
+    // a runbook can carry a step by hand: no .md file named runbook…, nor one in a runbook… folder
+    'a runbook': [{ filename: UPDATER_FILE }, { filename: 'projects/x/results/y/runbook.md' }],
+    'a runbook with more in its name': [{ filename: 'docs/runbook-install.md' }],
+    'a runbook at the top': [{ filename: 'Runbook.md' }],
+    'in a runbook folder': [{ filename: 'docs/runbooks/vm-100.md' }],
+    'renamed from a runbook': [{ filename: 'docs/old-steps.md', previous_filename: 'docs/runbook.md', status: 'renamed' }]
   }
   for (const [name, files] of Object.entries(cases)) assert.equal(await updaterOf({ files, pr: mergedPr({ changed_files: files.length }) }), null, name)
   // a list shorter than GitHub's own count may be cut off: refused
@@ -1304,6 +1310,9 @@ test('condition 4: the pull request changed only files the updater may install',
   // renamed between allowed files, and a removed one, are fine
   const renamed = [{ filename: 'docs/new.md', previous_filename: 'docs/old.md', status: 'renamed' }, { filename: UPDATER_FILE, status: 'removed' }]
   assert.deepEqual(await updaterOf({ files: renamed, pr: mergedPr({ changed_files: 2 }) }), { mergeCommit: MERGE })
+  // "runbook" only counts at the start of a name: other .md files are fine
+  const notRunbooks = [{ filename: 'docs/my-runbook.md' }, { filename: 'projects/x/notes-runbook/notes.md' }]
+  assert.deepEqual(await updaterOf({ files: notRunbooks, pr: mergedPr({ changed_files: 2 }) }), { mergeCommit: MERGE })
 })
 
 test('the installed commit contains the merge commit only when GitHub compares it ahead or identical', async () => {

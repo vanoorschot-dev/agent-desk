@@ -697,12 +697,16 @@ const reportedSince = (comments, labelAt, config) =>
 // Sebastiaan approves the exact version with his passkey. Everything here is
 // fixed in the desk's code, never read from a hand-off or a repo: the one
 // repo whose changes it installs, and the files a pull request may change
-// for it (the updater's own file, a test of it, or any `.md` file).
+// for it (the updater's own file, a test of it, or an `.md` file that is no
+// runbook: a runbook can carry a step by hand, so no file whose name starts
+// with "runbook" and nothing in a folder whose name does).
 export const UPDATER_REPO = 'vanoorschot-dev/assistant'
 const UPDATER_FILE = 'projects/agent-factory/results/doorbell/secretary-doorbell'
 const UPDATER_TEST = /^projects\/agent-factory\/results\/doorbell\/test_[^/]*\.py$/
 const INSTALL_BY_UPDATER = 'Install by: updater'
-const updaterMayChange = (path) => typeof path === 'string' && (path === UPDATER_FILE || path.endsWith('.md') || UPDATER_TEST.test(path))
+const RUNBOOK_PART = /(^|\/)runbook/i
+const updaterMayChange = (path) =>
+  typeof path === 'string' && (path === UPDATER_FILE || UPDATER_TEST.test(path) || (path.endsWith('.md') && !RUNBOOK_PART.test(path)))
 
 // Whether a hand-off says the updater installs it: the line directly below
 // its "Install:" line (the one runbookIn reads) is exactly
@@ -790,7 +794,8 @@ export async function commitContains(gh, fullName, commit, laterCommit) {
 // leaves this list once Sebastiaan posted his report (reportedSince), or when
 // the label is gone, at the next read. Like a hand-off, the report is only
 // found among the comments read: the newest page of those from the last
-// COMMENT_DAYS days. `updater` is set when the VM 100 updater may install it
+// COMMENT_DAYS days; `handOffAt` is null when the hand-off is not among
+// them. `updater` is set when the VM 100 updater may install it
 // (updaterInstall).
 async function readInstalls(gh, base, owner, repo, config, now, log) {
   const labelled = await gh.get(`${base}/issues?state=all&labels=${encodeURIComponent(config.installLabel)}&per_page=100`, owner)
@@ -805,6 +810,7 @@ async function readInstalls(gh, base, owner, repo, config, now, log) {
       if (reportedSince(comments, labelAt, config)) return null
       const byBot = comments.filter((c) => sameLogin(c.user?.login, config.assistantLogin))
       const withRunbook = byBot.filter((c) => runbookIn(c.body, config)).at(-1)
+      const handOff = byBot.filter((c) => isHandOff(c.body)).at(-1)
       return {
         kind: i.pull_request ? 'pr' : 'issue',
         number: i.number,
@@ -815,7 +821,9 @@ async function readInstalls(gh, base, owner, repo, config, now, log) {
         mergedAt: i.pull_request?.merged_at ?? i.closed_at ?? null,
         labelAt,
         runbook: withRunbook ? runbookIn(withRunbook.body, config) : null,
-        handedOff: byBot.some((c) => isHandOff(c.body)),
+        handedOff: Boolean(handOff),
+        // When the bot's newest hand-off among the comments read was posted.
+        handOffAt: handOff?.created_at ?? null,
         blockedBy,
         updater: await updaterInstall(gh, base, owner, repo, i, byBot, config, log)
       }

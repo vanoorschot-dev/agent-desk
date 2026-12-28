@@ -6,10 +6,14 @@ import { join } from 'node:path'
 // The parsed file; throws when it is missing or not JSON.
 export const readJson = async (dataDir, name) => JSON.parse(await readFile(join(dataDir, name), 'utf8'))
 
-// Write then rename, so a crash never leaves half a file.
+let writes = 0
+
+// Write then rename, so a crash never leaves half a file. Each write has its
+// own temporary file, so two writes at once never mix; the last rename wins.
 export async function writeJson(dataDir, name, value) {
   const file = join(dataDir, name)
+  const tmp = `${file}.${process.pid}.${++writes}.tmp`
   await mkdir(dataDir, { recursive: true })
-  await writeFile(`${file}.tmp`, JSON.stringify(value))
-  await rename(`${file}.tmp`, file)
+  await writeFile(tmp, JSON.stringify(value))
+  await rename(tmp, file)
 }

@@ -17,6 +17,7 @@ const isRecord = (r) => Boolean(r) && typeof r.repo === 'string' && Number.isInt
 // Without `dataDir` the records live in memory only (for tests).
 export function createUpdaterDoneStore(dataDir = null, log = console) {
   const done = new Map() // "owner/name#12" -> { repo, number, mergeCommit, at }
+  let saving = Promise.resolve()
 
   return {
     // A missing file is a first start; an unreadable one, or a record in it
@@ -36,27 +37,35 @@ export function createUpdaterDoneStore(dataDir = null, log = console) {
     // Records items (`{ repo, number, mergeCommit }`) as done at `now`; a
     // new merge commit for an item replaces its record. Saves once when
     // anything changed; a failed save is logged, and the records stay in
-    // memory.
+    // memory. Saves go one after the other, each with the records as they
+    // are when it starts, so the last one written holds them all.
     async record(items, now = Date.now()) {
       const changed = items.filter((i) => done.get(keyOf(i.repo, i.number))?.mergeCommit !== i.mergeCommit)
       if (!changed.length) return
       for (const { repo, number, mergeCommit } of changed) done.set(keyOf(repo, number), { repo, number, mergeCommit, at: new Date(now).toISOString() })
       if (!dataDir) return
-      try {
-        await writeJson(dataDir, FILE, { version: 1, items: [...done.values()] })
-      } catch (e) {
-        log.error(`agent-desk: could not save ${FILE}: ${e.message}`)
-      }
+      saving = saving.then(async () => {
+        try {
+          await writeJson(dataDir, FILE, { version: 1, items: [...done.values()] })
+        } catch (e) {
+          log.error(`agent-desk: could not save ${FILE}: ${e.message}`)
+        }
+      })
+      await saving
     },
 
     // Whether an install item of repo `fullName` is done through the
     // updater. Not when the install label was set again after the record
-    // (as a hand install's report counts only after the label), nor when
-    // the item now names another merge commit (a new change).
+    // (as a hand install's report counts only after the label), when the
+    // item now names another merge commit (a new change), or when the bot
+    // posted a newer hand-off that doesn't go through the updater (a later
+    // install by hand). A hand-off that dropped out of the comments read
+    // (`handOffAt` null) leaves the record in force.
     isDone(fullName, item) {
       const r = done.get(keyOf(fullName, item.number))
       if (!r) return false
       if (item.updater && item.updater.mergeCommit !== r.mergeCommit) return false
+      if (!item.updater && item.handOffAt && Date.parse(item.handOffAt) > Date.parse(r.at)) return false
       return !(item.labelAt && Date.parse(item.labelAt) > Date.parse(r.at))
     }
   }
