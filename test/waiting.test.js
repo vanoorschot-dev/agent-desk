@@ -321,6 +321,26 @@ test('without the gate: the usual reasons still hold it, and his answer queues i
   assert.deepEqual(short(answered), { lines: [], queued: [['assistant', 901, ago(5)]], fixing: [] })
 })
 
+test('without the gate: a labelled pull request with the hand-off on itself is its own merge', () => {
+  const own = (over = {}) => deskPr({ labelled: true, labelAt: ago(30), handedOff: true, reviewedSha: REVIEWED, ...over })
+  const steps = nextSteps([noGate([own()])])
+  assert.deepEqual(short(steps), { lines: [['merge', 12, null, ago(20)]], queued: [], fixing: [] })
+  assert.equal(steps.lines[0].handOff.number, 12)
+  assert.deepEqual(steps.held, [])
+  // another head commit: held, not gone
+  const moved = nextSteps([noGate([own({ headSha: 'c'.repeat(40) })])])
+  assert.deepEqual(short(moved), { lines: [], queued: [], fixing: [] })
+  assert.deepEqual(heldOf(moved), [['merge', 12, 'its head commit is not the one reviewed']])
+})
+
+test("with the gate: a labelled, handed-off pull request that isn't the Secretary's and isn't green is a card row", () => {
+  const pr = (over) => conversation({ kind: 'pr', number: 963, createdAt: ago(30), labelled: true, labelAt: ago(25), handedOff: true, reviewedSha: REVIEWED, headSha: REVIEWED, gate: gate('missing', 'no review-gate status yet'), ...over })
+  // Sebastiaan's own branch: on no list, so the safety net shows it, never a merge
+  assert.deepEqual(short(nextSteps([assistant([pr({ bySecretary: false })])])), { lines: [['card', 963, null, ago(25)]], queued: [], fixing: [] })
+  // the Secretary's: on her list as before, no card
+  assert.deepEqual(short(nextSteps([assistant([pr({ bySecretary: true })])])), { lines: [], queued: [], fixing: [[963, 'no review-gate status yet']] })
+})
+
 test("without the gate: a stranger's pull request on the Merge here line gives no merge row", () => {
   const steps = nextSteps([assistant([handOffFor()]), noGate([deskPr({ fromTeam: false, bySecretary: false })])])
   assert.deepEqual(short(steps).lines, [['card', 901, null, ago(60)]])

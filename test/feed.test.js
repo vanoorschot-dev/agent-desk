@@ -615,22 +615,28 @@ test("a red gate is the Secretary's to fix, in the owner feed only", () => {
 
 test('without the gate: the merge row sends him to the verdicts on the card, in the owner feed only', () => {
   const sha = 'b'.repeat(40)
-  // the hand-off on a private issue names the public repo's pull request on its "Merge here:" line
-  const issue = conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, botFirstLine: handOff, reviewedSha: sha, mergeHere: 'sebastiaanvanoorschot/hobbyhub#12' })
-  const pr = (over = {}) => conversation({ kind: 'pr', number: 12, title: 'Fix the page', url: 'u12', createdAt: ago(20), head: 'vanoorschot-assistant:page', headSha: sha, gated: false, bySecretary: true, ...over })
-  const inp = waitingInput([issue], [pr()])
+  // the hand-off on a private issue names, on its "Merge here:" line, the
+  // pull request of a public repo of the org where the gate doesn't run
+  const issue = conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, botFirstLine: handOff, reviewedSha: sha, mergeHere: 'vanoorschot-dev/agent-desk#12' })
+  const pr = (over = {}) => conversation({ kind: 'pr', number: 12, title: 'Fix the feed', url: 'u12', createdAt: ago(20), head: 'vanoorschot-assistant:feed', headSha: sha, gated: false, bySecretary: true, ...over })
+  const deskInput = (pull) => {
+    const inp = waitingInput([issue])
+    inp.snapshot.repos.push(repoResult({ fullName: 'vanoorschot-dev/agent-desk', private: false, conversations: [pull] }))
+    return inp
+  }
+  const inp = deskInput(pr())
   const f = buildFeed('owner', inp)
   assert.deepEqual(f.waiting, [
-    { kind: 'merge', title: 'Merge PR HobbyHub#12 — Fix the page', meta: 'HobbyHub has no review gate · check the verdicts on link-pilot#901 first', at: ago(20), url: 'u12', action: 'Merge' }
+    { kind: 'merge', title: 'Merge PR agent-desk#12 — Fix the feed', meta: 'agent-desk has no review gate · check the verdicts on link-pilot#901 first', at: ago(20), url: 'u12', action: 'Merge' }
   ])
   assert.deepEqual(f.fixing, [])
   assert.equal(f.stats.waiting, 1)
-  const draft = buildFeed('owner', waitingInput([issue], [pr({ draft: true })]))
-  assert.equal(draft.waiting[0].meta, 'HobbyHub has no review gate · check the verdicts on link-pilot#901 first · a draft: click Ready for review, then merge')
+  const draft = buildFeed('owner', deskInput(pr({ draft: true })))
+  assert.equal(draft.waiting[0].meta, 'agent-desk has no review gate · check the verdicts on link-pilot#901 first · a draft: click Ready for review, then merge')
   // another head commit: held under the Secretary, with the reason
-  const moved = buildFeed('owner', waitingInput([issue], [pr({ headSha: 'c'.repeat(40) })]))
+  const moved = buildFeed('owner', deskInput(pr({ headSha: 'c'.repeat(40) })))
   assert.deepEqual(moved.waiting, [])
-  assert.deepEqual(moved.held, [{ text: 'merge PR HobbyHub#12: its head commit is not the one reviewed', at: ago(20), url: 'u12' }])
+  assert.deepEqual(moved.held, [{ text: 'merge PR agent-desk#12: its head commit is not the one reviewed', at: ago(20), url: 'u12' }])
 
   const pub = buildFeed('public', inp)
   assert.deepEqual(pub.waiting, [])
