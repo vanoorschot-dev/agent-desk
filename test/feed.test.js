@@ -613,6 +613,62 @@ test("a red gate is the Secretary's to fix, in the owner feed only", () => {
   assert.doesNotMatch(JSON.stringify(pub), /link-pilot|#904|Closes/)
 })
 
+test('without the gate: the merge row sends him to the verdicts on the card, in the owner feed only', () => {
+  const sha = `b1c2d3e${'0'.repeat(33)}`
+  // the hand-off on a private issue names, on its "Merge here:" line, the
+  // pull request of a public repo of the org where the gate doesn't run
+  const issue = conversation({ number: 901, title: 'Make a PR', labelled: true, labelAt: ago(50), handedOff: true, botFirstLine: handOff, reviewedSha: sha, mergeHere: 'vanoorschot-dev/agent-desk#12' })
+  const pr = (over = {}) => conversation({ kind: 'pr', number: 12, title: 'Fix the feed', url: 'u12', createdAt: ago(20), head: 'vanoorschot-assistant:feed', headSha: sha, gated: false, bySecretary: true, ...over })
+  const deskInput = (pull) => {
+    const inp = waitingInput([issue])
+    inp.snapshot.repos.push(repoResult({ fullName: 'vanoorschot-dev/agent-desk', private: false, conversations: [pull] }))
+    return inp
+  }
+  const inp = deskInput(pr())
+  const f = buildFeed('owner', inp)
+  assert.deepEqual(f.waiting, [
+    // the first 7 characters of the reviewed commit, to compare before merging
+    { kind: 'merge', title: 'Merge PR agent-desk#12 — Fix the feed', meta: 'agent-desk has no review gate · check the verdicts on link-pilot#901 first · merge only if the newest commit is b1c2d3e', at: ago(20), url: 'u12', action: 'Merge' }
+  ])
+  assert.deepEqual(f.fixing, [])
+  assert.equal(f.stats.waiting, 1)
+  const draft = buildFeed('owner', deskInput(pr({ draft: true })))
+  assert.equal(draft.waiting[0].meta, 'agent-desk has no review gate · check the verdicts on link-pilot#901 first · merge only if the newest commit is b1c2d3e · a draft: click Ready for review, then merge')
+  // another head commit: held under the Secretary, with the reason
+  const moved = buildFeed('owner', deskInput(pr({ headSha: 'c'.repeat(40) })))
+  assert.deepEqual(moved.waiting, [])
+  assert.deepEqual(moved.held, [{ text: 'merge PR agent-desk#12: its head commit is not the one reviewed', at: ago(20), url: 'u12' }])
+
+  const pub = buildFeed('public', inp)
+  assert.deepEqual(pub.waiting, [])
+  assert.deepEqual(pub.held, [])
+  assert.deepEqual(pub.fixing, [])
+  assert.equal(pub.stats.waiting, 1)
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
+  assert.doesNotMatch(JSON.stringify(pub), /link-pilot|#901|Make a PR|verdicts|review gate|b1c2d3e/)
+})
+
+test("a hand-off the desk can't place: a row to look at the card, in the owner feed only", () => {
+  const inp = waitingInput([conversation({ number: 901, title: 'Make a PR', url: 'u901', labelled: true, labelAt: ago(50), handedOff: true, botFirstLine: handOff, botCommentUrl: 'c1' })])
+  const f = buildFeed('owner', inp)
+  assert.deepEqual(f.waiting, [
+    { kind: 'card', title: "Look at link-pilot#901: handed off, but the desk can't tell your step", meta: 'Make a PR', at: ago(50), url: 'u901', action: 'Card' }
+  ])
+  assert.equal(f.stats.waiting, 1)
+  assert.equal(agent(f, 'me').status, '1 waiting')
+  // its card In progress: held under the Secretary
+  inp.snapshot.board = { cards: [], inProgress: ['vanoorschot-dev/link-pilot#901'] }
+  assert.deepEqual(buildFeed('owner', inp).held.map((h) => h.text), ['look at link-pilot#901: the Secretary is still working on it (card In progress)'])
+  inp.snapshot.board = null
+
+  const pub = buildFeed('public', inp)
+  assert.deepEqual(pub.waiting, [])
+  assert.deepEqual(pub.held, [])
+  assert.equal(pub.stats.waiting, 1)
+  assert.doesNotThrow(() => assertNoPrivateNames(pub, inp.snapshot))
+  assert.doesNotMatch(JSON.stringify(pub), /"card"|Look at|link-pilot|#901|Make a PR|u901/)
+})
+
 test('a hand-off link to a private repo in a public repo issue stays out of the public feed', () => {
   // The hand-off on a public repo's issue points to a private repo's compare
   // page (readRepo would not believe it there, but the feed may not rely on that).

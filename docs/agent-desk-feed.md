@@ -68,7 +68,7 @@ redacted or absent in the public feed.
 | `stats` | `{ tasksDone7d, prsMerged7d, waiting, roles, uptime30d }` | Numbers; `uptime30d` in percent, or `null` while unknown (shown as —). `roles` counts the flow without Sebastiaan: the Secretary, the subagent roles and the builder. |
 | `waiting` | `[{ kind, title, meta, at, url, action, lookFirst? }]` | *owner*: Sebastiaan's next steps, at most 5; `[]` in the public feed. See "Your next step" below. (The field keeps its old name, so a page that draws `title`, `meta`, `url` and `action` keeps working.) `lookFirst` is only on a `step` row with a picture to look at first, see "Look first" below. |
 | `waitingNotShown` | number | *owner*: how many next steps are past the first 5; `0` in the public feed. `stats.waiting` is not the total: it leaves out `drag` rows. |
-| `fixing` | `[{ text, at, url }]` | *owner*: the Secretary's pull requests that can't be merged yet, oldest first; `[]` in the public feed. See "Your next step" below. |
+| `fixing` | `[{ text, at, url }]` | *owner*: the Secretary's pull requests in a repo with the review gate that can't be merged yet, oldest first; `[]` in the public feed. See "Your next step" below. |
 | `held` | `[{ text, at, url }]` | *owner*: steps that would be Sebastiaan's but have to wait, shown under the Secretary, longest waiting first; `[]` in the public feed. See "Your next step" below. |
 | `map.pillar` | `{ roles, sessions, working }` | `roles` as `stats.roles`. |
 | `map.agents` | `[{ id, name, note?, side: "left" \| "right", state, since, status, star? }]` | See "Agents" below. |
@@ -178,18 +178,19 @@ order):
 
 | `kind` | When | `title` starts with | `action` | `url` |
 |---|---|---|---|---|
-| `merge` | An open pull request by the bot or Sebastiaan, in a repo where the review gate runs, whose commit status `review-gate` on its head commit, set by `github-actions[bot]`, is `success`. `meta` says `review-gate green · check the verdicts on <repo>#<n> first`, with the issue of its first closing reference (the one the gate reads), or `the pull request` when it has none. A draft too: `meta` then also says to click Ready for review first. | `Merge PR` | `Merge` | the pull request |
+| `merge` | An open pull request by the bot or Sebastiaan, in a repo where the review gate runs, whose commit status `review-gate` on its head commit, set by `github-actions[bot]`, is `success`. `meta` says `review-gate green · check the verdicts on <repo>#<n> first`, with the issue of its first closing reference (the one the gate reads), or `the pull request` when it has none. In a repo where the gate doesn't run: the pull request of a hand-off without a `Your steps:` block (or with every step done) on an issue with the label, or on the labelled pull request itself, when its head commit is exactly the full sha on the hand-off's `READY TO MERGE:` line (see "Without the review gate" below); `meta` then says `<repo> has no review gate · check the verdicts on <repo>#<n> first · merge only if the newest commit is <sha>`, with the item that has the hand-off and the first 7 characters of its sha. A draft too: `meta` then also says to click Ready for review first. | `Merge PR` | `Merge` | the pull request |
 | `open` | An issue with the label whose newest bot comment is the hand-off (its first line starts with `READY TO MERGE:`), that hand-off has a compare link, and no pull request is open for it yet | `Open the pull request for` | `Open PR` | the link from the hand-off, exactly as written (see below) |
 | `step` | An issue with the label whose newest bot comment is the hand-off, and that hand-off has a `Your steps:` block (see below): its first step GitHub doesn't show as done. It takes the place of the issue's `open` or `merge` row. It may have a second button, `lookFirst` (see "Look first" below). | the step's own words from the hand-off; `meta` is `step <n> of <count> in the hand-off on <repo>#<n> — <title>` | `Open` | the step's link (see below) |
 | `answer` | Anything with the label whose newest bot comment is not the hand-off | `Answer <repo>#<n> — <first line of that comment>` (the item's title when the bot has no comment); `meta` is the item's title | `Answer` | the bot's newest comment (the item if there is none) |
 | `install` | An issue with the label `needs-install` that is closed (the merge closed it), or a pull request with that label that is merged. An open one gives no row yet: the install comes after the merge. Only one at a time (see below). By hand, `meta` says what ends the row: `… post your report starting with "Installed" (or "Install failed" if it didn't work) on <repo>#<n>`. Through the VM 100 updater, see "Installs through the updater" below. | by hand: `Desktop session: install <repo>#<n> by hand` (`and <repo>#<n>` for each item it also covers, before `by hand`); through the updater: `VM 100 updater: install <repo>#<n>` | by hand, and a version the updater put back: `Runbook`; waiting for the updater: `null` | by hand, and a version the updater put back: the runbook step from the bot (see below); waiting for the updater: `null` |
+| `card` | An open issue or pull request with the label whose newest bot comment is the hand-off, that got none of the rows above, no `held` line and no queued answer, and neither it nor (for an issue) its pull requests (those that close it, the one from the branch of its compare link, the one on its `Merge here:` line) are on the `fixing` list: the desk can't tell his step, so a finished hand-off never goes unseen. `meta` is the item's title | `Look at <repo>#<n>: handed off, but the desk can't tell your step` | `Card` | the issue or pull request |
 | `drag` | One of the top 2 cards in the board's Backlog column whose "blocked by" issues are all closed | `Drag <repo>#<n> to Ready` | `Board` | the board |
 
 A row without a link has `url` and `action` `null`: no button rather than a
 link the desk made up.
 
-- **Only what he can do now.** A `merge`, `open`, `step` or `install` row
-  that has to wait is not his: it goes on the Secretary's list `held`, as
+- **Only what he can do now.** A `merge`, `open`, `step`, `install` or `card`
+  row that has to wait is not his: it goes on the Secretary's list `held`, as
   `<what it would ask>: <why>`, for example
   `open the pull request for HobbyHub#952: blocked by HobbyHub#950`. It
   has to wait when:
@@ -203,7 +204,15 @@ link the desk made up.
   - for `install`: another install comes first (below), or the item has no
     hand-off by the bot in the last 30 days of comments: `no hand-off yet`;
   - for `step`: its pull request was closed without merging, or its review
-    gate isn't green yet (see "Your steps").
+    gate isn't green yet (see "Your steps");
+  - for `merge` in a repo without the gate: another labelled item on the
+    row (the pull request itself, or an issue it closes, which the merge
+    closes too) has a question as the bot's newest comment:
+    `<repo>#<n> has a question first` (its `answer` row stays his), or a
+    hand-off with another sha: `<repo>#<n> has another hand-off`; or its
+    head commit is another one than the sha on the hand-off's
+    `READY TO MERGE:` line, or that line has no full sha:
+    `its head commit is not the one reviewed`.
 
   An `answer` row is never held: answering is what the Secretary waits for.
 - **One install at a time.** Items with `needs-install` whose runbook link
@@ -302,14 +311,40 @@ link the desk made up.
   it runs (setting `GATE_REPOS`, default `vanoorschot-dev/assistant`), and
   only a status set by `github-actions[bot]`; anyone with write access can
   set a status of that name, and such a status is treated as missing. In
-  other repos no pull request gets a `merge` row. A pull request whose
-  `review-gate` is red (`failure`, `error`), `pending` or missing is never
-  his. When it is the Secretary's (opened by the bot or Sebastiaan from a
+  those repos a pull request whose `review-gate` is red (`failure`,
+  `error`), `pending` or missing is never his, whatever its hand-off says.
+  When it is the Secretary's (opened by the bot or Sebastiaan from a
   branch of the bot's fork), it goes on her list, `fixing`, as
   `fixing PR <repo>#<n>: <reason>`, where the reason is the status's
-  description, `no review-gate status yet` (also in a repo without the
-  gate), or `review-gate could not be read (…)` when GitHub doesn't show it.
+  description, `no review-gate status yet`, or
+  `review-gate could not be read (…)` when GitHub doesn't show it.
   A hand-off whose pull request is open but not green gives him no row.
+- **Without the review gate** (a repo not in `GATE_REPOS`) no status counts
+  and its pull requests are never on `fixing`. The hand-off says what he
+  merges instead: an issue with the label whose newest bot comment is the
+  hand-off, without a `Your steps:` block (or with every step done), gives a
+  `merge` row for the pull request on its `Merge here:` line (the line
+  below `READY TO MERGE:`, read as for "Look first" below) when that one is
+  open; without one there, for one of its own pull requests (one that
+  closes it, or from the branch of its compare link). That pull request
+  must be opened by the bot or Sebastiaan from a branch on the bot's fork
+  (`vanoorschot-assistant:…`, also when Sebastiaan opened it from the
+  compare link); one from another branch, or a stranger's, never gives a
+  `merge` row. It must be in a repo without the gate. Its head commit
+  must be exactly the 40-character sha right after `READY TO MERGE:`;
+  otherwise the row is `held` (above). The desk reads GitHub only now and
+  then, so `meta` names the first 7 characters of that sha to compare
+  before merging. The issue may be in another repo
+  than the pull request, so a public repo's pull request can be merged from
+  a hand-off on a private issue; the row's `meta` names that issue. In a
+  private repo the hand-off first gives the `open` row; once a pull request
+  from its compare branch is open, the `merge` row. A pull request with the
+  label and the hand-off on itself is its own: its head must be the sha of
+  its own hand-off, and that hand-off must have no step still to do (then
+  the `card` row). After the merge the pull request is no longer open and
+  its `merge` row is gone; an issue in another repo that is still open then
+  shows a `card` row until the Secretary posts her next comment or the
+  issue is closed.
 - **The link to open a pull request** is the first non-empty line below the
   last line that says "Open the pull request here" in the hand-off (the
   text above may quote those words), used as written, with its
@@ -360,7 +395,8 @@ link the desk made up.
   own repo.
 
   When every step is done, the issue gives the rows it would give without
-  a block (a `merge` once its pull request's gate is green). A link is a
+  a block (a `merge` once its pull request's gate is green, or without the
+  gate once its head is the commit reviewed). A link is a
   button only on `https://github.com` under `vanoorschot-dev` (also
   `/orgs/vanoorschot-dev/…`) or Sebastiaan's account, written as a browser
   would keep it (no `.` or `..` segments, encoded or not), without a user
@@ -423,11 +459,11 @@ link the desk made up.
   events; if it isn't there, it is unknown and `at` is when the item was
   opened.
 - A comment or review by Sebastiaan after the label takes a `merge`,
-  `open`, `step` or `answer` row off the list at once (the doorbell removes
-  the label only at its next run); the Secretary's status says it is
+  `open`, `step`, `answer` or `card` row off the list at once (the doorbell
+  removes the label only at its next run); the Secretary's status says it is
   queued. Without a known label time an item is never taken off this way.
-- `stats.waiting` counts the `merge`, `open`, `step`, `answer` and
-  `install` rows, in both feeds; `drag` rows are suggestions and don't
+- `stats.waiting` counts the `merge`, `open`, `step`, `answer`, `install`
+  and `card` rows, in both feeds; `drag` rows are suggestions and don't
   count, nor do `held` lines. The `me` agent's `status` (`3 waiting`) and
   `since` use the same rows. The public feed has no rows, no `fixing` or
   `held` lines, no step text and no links.

@@ -3,7 +3,9 @@
 //
 // A line is something he can do now, without waiting for anything. Each line
 // is one action, in this order:
-//   merge    an open team pull request whose review gate is green
+//   merge    an open team pull request whose review gate is green; in a repo
+//            without the gate, the Secretary's one a hand-off names whose
+//            head commit is the one reviewed
 //   open     the Secretary's hand-off has a compare link, and no pull request
 //            is open for it yet
 //   step     the hand-off lists his steps ("Your steps:"): the first one
@@ -14,30 +16,34 @@
 //            install report); those for
 //            the same runbook file are one line for the newest of them; only
 //            the oldest such line is his, the others are held
+//   card     a labelled hand-off that got nothing else here, on no list: he
+//            looks at the card, so a finished hand-off never goes unseen
 //   drag     a Backlog card that nothing open blocks (readBoard picks them)
 //
-// - A merge, open, step or install line that has to wait is not his: it is
-//   `held` under the Secretary, with why: an open issue blocks it, its card
-//   is In progress, an earlier install comes first, (an install) there is no
-//   hand-off yet, or (a step) its pull request was closed without merging
-//   or its review gate isn't green yet. An answer is never held: answering
-//   is what she waits for.
+// - A merge, open, step, install or card line that has to wait is not his:
+//   it is `held` under the Secretary, with why: an open issue blocks it, its
+//   card is In progress, an earlier install comes first, (an install) there
+//   is no hand-off yet, (a step) its pull request was closed without
+//   merging or its review gate isn't green yet, or (a merge without the
+//   gate) its head commit is not the one reviewed, or another labelled
+//   issue it closes has a question or another hand-off. An answer is never
+//   held: answering is what she waits for.
 // - A hand-off whose pull request has no green gate is not his yet: the
-//   Secretary's own pull requests without a green gate are her list,
-//   `fixing`, with the gate's reason.
-// - His answer after the label takes a merge, open, step or answer line off
-//   at once: the doorbell only removes the label at its next run. It is
-//   queued for the Secretary then.
+//   Secretary's own pull requests in a repo with the gate and without a
+//   green gate are her list, `fixing`, with the gate's reason.
+// - His answer after the label takes a merge, open, step, answer or card
+//   line off at once: the doorbell only removes the label at its next run.
+//   It is queued for the Secretary then.
 // - An issue and the pull request that closes it are one line.
 
 import { itemKey, newest } from './github.js'
 
-const ORDER = ['merge', 'open', 'step', 'answer', 'install', 'drag']
+const ORDER = ['merge', 'open', 'step', 'answer', 'install', 'card', 'drag']
 
 // The steps that make him "waiting": work that is stuck until he acts. A
 // drag line is a suggestion from the Backlog, there nearly always, so it
 // doesn't count.
-const WAITING = new Set(['merge', 'open', 'step', 'answer', 'install'])
+const WAITING = new Set(['merge', 'open', 'step', 'answer', 'install', 'card'])
 export const countsAsWaiting = (line) => WAITING.has(line.action)
 
 // "name#12" of a blocker (`{ fullName, number }`) and of an item.
@@ -51,6 +57,38 @@ const itemRef = (item) => `${item.repo.name}#${item.number}`
 function pullsOf(issue, pulls) {
   return pulls.filter((p) => p.fromTeam && (p.closes.includes(issue.key) || (issue.compare?.head && p.repoKey === issue.repoKey && p.head === issue.compare.head)))
 }
+
+// The Secretary's open pull request (its branch on the bot's fork:
+// `bySecretary`) in a repo without the review gate that a handed-off item is
+// for. A pull request with the hand-off on itself is its own, unless that
+// hand-off has a step still to do (then the desk can't tell). For an issue:
+// the one on its "Merge here:" line when that one is open, or else one of
+// pullsOf. Null when there is none.
+function ungatedPullOf(handOff, pulls) {
+  const mergeable = (p) => p.bySecretary && !p.gated
+  if (handOff.kind === 'pr') return mergeable(handOff) && !handOff.steps?.current ? handOff : null
+  const named = pulls.filter((p) => p.key === handOff.mergeHere)
+  return (named.length ? named : pullsOf(handOff, pulls)).find(mergeable) ?? null
+}
+
+// Why another labelled item on the merge line (the pull request itself, or
+// an issue it closes, which the merge closes too) keeps it from being merged
+// now. Null when none does.
+function otherItemWaits(handOff, items) {
+  const others = items.filter((i) => i.labelled && i.key !== handOff.key)
+  const asking = others.find((i) => !i.handedOff)
+  if (asking) return `${itemRef(asking)} has a question first`
+  const other = others.find((i) => i.reviewedSha !== handOff.reviewedSha)
+  return other ? `${itemRef(other)} has another hand-off` : null
+}
+
+// The pull requests a handed-off item stands or falls with: for an issue its
+// own (pullsOf) and the one on its "Merge here:" line; a pull request only
+// with itself.
+const handOffPulls = (handOff, pulls) => (handOff.kind === 'pr' ? [] : [...pullsOf(handOff, pulls), ...pulls.filter((p) => p.key === handOff.mergeHere)])
+
+// Without the gate nothing else says this commit was handed off.
+const NOT_REVIEWED = 'its head commit is not the one reviewed'
 
 // Why a line for these items has to wait, or null when he can do it now.
 // `blockedBy` null means GitHub didn't say what blocks it.
@@ -75,12 +113,13 @@ function settle(line, members, inProgress) {
   // (not found in its events), since the item was opened.
   const opened = line.action === 'merge' ? line.item.createdAt : null
   const at = newest([labelAt, opened]) ?? line.item.createdAt
-  const reason = line.action === 'answer' ? null : (waitsFor(members, inProgress) ?? line.step?.waitsFor ?? null)
+  const reason = line.action === 'answer' ? null : (waitsFor(members, inProgress) ?? line.step?.waitsFor ?? line.waitsFor ?? null)
   return reason ? { held: { ...line, at, reason } } : { line: { ...line, at } }
 }
 
-// What a labelled item that isn't a green pull request asks of him, or null
-// when it is handed off and waits for its pull request's gate.
+// What a labelled item without a merge line asks of him, or null when it is
+// handed off and has no compare link or an open pull request (its gate, or
+// else unseenHandOffs, decides then).
 function labelledAction(item, pulls) {
   if (!item.handedOff) return 'answer'
   if (item.kind === 'issue' && item.compare && !pullsOf(item, pulls).length) return 'open'
@@ -132,6 +171,22 @@ function byStep(a, b) {
 
 const oldestFirst = (a, b) => Date.parse(a.at) - Date.parse(b.at)
 
+// The item keys a settled result is about: a queued answer's item, or every
+// item on a line or held line.
+function keysOf(result) {
+  if (result.queued) return [itemKey(result.queued.repo.fullName, result.queued.number)]
+  const line = result.line ?? result.held
+  return [line.item, line.handOff, ...line.closes, ...(line.also ?? [])].filter(Boolean).map((i) => i.key)
+}
+
+// The labelled, handed-off items that nothing settled is about, and whose
+// pull requests (handOffPulls) aren't on it nor on the Secretary's list:
+// the desk can't tell what is his step.
+function unseenHandOffs(handOffs, pulls, settled, fixing) {
+  const seen = new Set([...settled.flatMap(keysOf), ...fixing.map((f) => f.item.key)])
+  return handOffs.filter((h) => ![h, ...handOffPulls(h, pulls)].some((m) => seen.has(m.key)))
+}
+
 // `board` is readBoard's `{ cards, inProgress }`, or null when there is none
 // or it could not be read: then no card is known to be In progress.
 export function nextSteps(repos, board = null) {
@@ -160,6 +215,26 @@ export function nextSteps(repos, board = null) {
     results.push(settle({ action: 'merge', item: pr, closes: issues }, [pr, ...issues], inProgress))
   }
 
+  // A hand-off for a pull request in a repo without the gate: a merge once
+  // its head is the commit the hand-off was reviewed at, else held. The
+  // item with the hand-off (`handOff`, an issue or the pull request itself)
+  // holds the verdicts and goes on the line.
+  const handOffs = items.filter((c) => c.labelled && c.handedOff)
+  // A pull request's own hand-off first: it is about that very commit.
+  const pullsFirst = [...handOffs].sort((a, b) => (b.kind === 'pr') - (a.kind === 'pr'))
+  for (const handOff of pullsFirst.filter((h) => !done.has(h.key))) {
+    const pr = ungatedPullOf(handOff, pulls)
+    if (!pr || done.has(pr.key)) continue
+    const issues = labelledIssues.filter((i) => pullsOf(i, [pr]).length)
+    // By key, so a pull request with its own hand-off is there once. A
+    // labelled item with a question keeps its own answer line.
+    const members = [...new Map([pr, handOff, ...issues].filter((m) => !m.labelled || m.handedOff).map((m) => [m.key, m])).values()]
+    for (const m of members) done.add(m.key)
+    const reviewed = Boolean(handOff.reviewedSha) && pr.headSha === handOff.reviewedSha
+    const waits = otherItemWaits(handOff, [pr, ...issues]) ?? (reviewed ? null : NOT_REVIEWED)
+    results.push(settle({ action: 'merge', item: pr, handOff, closes: issues, waitsFor: waits }, members, inProgress))
+  }
+
   for (const item of items.filter((c) => c.labelled && !done.has(c.key))) {
     const action = labelledAction(item, pulls)
     if (action) results.push(settle({ action, item, closes: [] }, [item], inProgress))
@@ -167,16 +242,19 @@ export function nextSteps(repos, board = null) {
 
   const installs = repos.flatMap((r) => (r.installs ?? []).map((i) => withRepo(r, i)))
   const settled = [...results, ...settleInstalls(installs, inProgress)]
+  // The Secretary's pull requests in a repo with the gate and without a
+  // green one, oldest first. Without the gate its reason never applies.
+  const fixing = pulls
+    .filter((p) => p.bySecretary && p.gated && p.gate?.state !== 'success')
+    .map((p) => ({ item: p, reason: p.gate?.reason || 'no review-gate status yet' }))
+    .sort((a, b) => Date.parse(a.item.createdAt) - Date.parse(b.item.createdAt))
+  for (const item of unseenHandOffs(handOffs, pulls, settled, fixing)) settled.push(settle({ action: 'card', item, closes: [] }, [item], inProgress))
   const lines = [...settled.filter((r) => r.line).map((r) => r.line), ...(board?.cards ?? []).map((item) => ({ action: 'drag', item, closes: [], at: item.at }))]
 
   return {
     lines: lines.sort(byStep),
     queued: settled.filter((r) => r.queued).map((r) => r.queued).sort(oldestFirst),
-    // The Secretary's pull requests without a green gate, oldest first.
-    fixing: pulls
-      .filter((p) => p.bySecretary && p.gate?.state !== 'success')
-      .map((p) => ({ item: p, reason: p.gate?.reason || 'no review-gate status yet' }))
-      .sort((a, b) => Date.parse(a.item.createdAt) - Date.parse(b.item.createdAt)),
+    fixing,
     // What would be his but has to wait, oldest first.
     held: settled.filter((r) => r.held).map((r) => r.held).sort(oldestFirst)
   }

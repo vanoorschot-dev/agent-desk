@@ -98,12 +98,20 @@ const installRefs = (line) => [line.item, ...line.also].map(ref).join(' and ')
 // The row of each next step. A step without a link has no button
 // (`url` and `action` null): the desk never makes a link up itself.
 const STEPS = {
-  merge: (item) => ({
-    title: `Merge PR ${ref(item)} — ${item.title}`,
-    meta: `review-gate green · check the verdicts on ${verdictsOn(item)} first${item.draft ? ' · a draft: click Ready for review, then merge' : ''}`,
-    url: item.url,
-    action: 'Merge'
-  }),
+  // Without the gate, the hand-off (`line.handOff`) whose reviewed commit is
+  // the head brought it here, and its item holds the verdicts. The desk reads
+  // GitHub only now and then, so the row names that commit to compare.
+  merge: (item, line) => {
+    const why = line.handOff
+      ? `${item.repo.name} has no review gate · check the verdicts on ${ref(line.handOff)} first · merge only if the newest commit is ${line.handOff.reviewedSha.slice(0, 7)}`
+      : `review-gate green · check the verdicts on ${verdictsOn(item)} first`
+    return {
+      title: `Merge PR ${ref(item)} — ${item.title}`,
+      meta: `${why}${item.draft ? ' · a draft: click Ready for review, then merge' : ''}`,
+      url: item.url,
+      action: 'Merge'
+    }
+  },
   open: (item) => ({
     title: `Open the pull request for ${ref(item)} — ${item.title}`,
     meta: item.compare.url ? 'handed off, no pull request yet' : 'handed off, but the hand-off has no link to open the pull request',
@@ -157,6 +165,12 @@ const STEPS = {
       action: item.runbook ? 'Runbook' : null
     }
   },
+  card: (item) => ({
+    title: `Look at ${ref(item)}: handed off, but the desk can't tell your step`,
+    meta: item.title,
+    url: item.url,
+    action: 'Card'
+  }),
   drag: (item) => ({
     title: `Drag ${ref(item)} to Ready — ${item.title}`,
     meta: 'top of Backlog, nothing open blocks it',
@@ -189,7 +203,8 @@ const HELD = {
   merge: (line) => `merge PR ${ref(line.item)}`,
   open: (line) => `open the pull request for ${ref(line.item)}`,
   step: (line) => `step ${line.step.number} of ${line.steps} on ${ref(line.item)}`,
-  install: (line) => `install ${installRefs(line)}`
+  install: (line) => `install ${installRefs(line)}`,
+  card: (line) => `look at ${ref(line.item)}`
 }
 
 // One line of what waits under the Secretary (owner only).

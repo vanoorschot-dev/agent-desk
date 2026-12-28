@@ -116,10 +116,14 @@ export function conversation(over = {}) {
     botFirstLine: null,
     handedOff: false,
     compare: null,
+    reviewedSha: null,
+    mergeHere: null,
     gate: null,
     ownerAnsweredAt: null,
-    // a pull request by the bot or Sebastiaan, unless a test says otherwise
+    // a pull request by the bot or Sebastiaan, in a repo where the review
+    // gate runs, unless a test says otherwise
     fromTeam: over.kind === 'pr',
+    gated: over.kind === 'pr',
     bySecretary: false,
     ...over
   }
