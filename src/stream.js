@@ -27,12 +27,15 @@ export function createFeedStream({ pingMs = PING_MS, now = () => Date.now() } = 
     }
   }
 
-  // Writes to every open connection; owner connections past their token's
-  // expiry are closed instead.
+  // Writes to every open connection that `textFor` gives a text (null: none);
+  // owner connections past their token's expiry are closed instead.
   function writeAll(textFor) {
     for (const client of clients) {
       if (client.expiresAt !== null && now() >= client.expiresAt) drop(client)
-      else client.res.write(textFor(client))
+      else {
+        const text = textFor(client)
+        if (text) client.res.write(text)
+      }
     }
   }
 
@@ -57,8 +60,10 @@ export function createFeedStream({ pingMs = PING_MS, now = () => Date.now() } = 
     if (feeds) res.write(message(owner ? feeds.owner : feeds.public))
   }
 
-  function broadcast(feeds) {
-    const texts = { owner: message(feeds.owner), public: message(feeds.public) }
+  // With `ownerOnly` only the owner connections get the feed: a change that
+  // only the owner feed shows sends the public ones nothing at all.
+  function broadcast(feeds, { ownerOnly = false } = {}) {
+    const texts = { owner: message(feeds.owner), public: ownerOnly ? null : message(feeds.public) }
     writeAll((client) => (client.owner ? texts.owner : texts.public))
   }
 

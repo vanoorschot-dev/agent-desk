@@ -29,6 +29,7 @@ All under `/api/agent-desk/`:
 | `GET stream` | anyone | the same feed, live (Server-Sent Events); format in `docs/agent-desk-feed.md` |
 | `POST ingest` | the exporter (Access service token) | usage totals, format in `docs/ingest.md` |
 | `POST ingest/events` | the agent VM (same service token) | agent events and plan limits, format in `docs/ingest.md` |
+| `POST ingest/vm-update` | the VM 100 updater (its own Access service token) | the updater's state, owner feed only, format in `docs/ingest.md` |
 | `POST github` | GitHub (signed with `GITHUB_WEBHOOK_SECRET`) | webhook: refreshes the repo it is about (for a pull request opened, reopened or closed also the watched repos whose current step is in it) |
 | `GET healthz` | anyone | `200` once the first collection is done |
 
@@ -37,8 +38,8 @@ All under `/api/agent-desk/`:
 | Source | How | Needs |
 |---|---|---|
 | GitHub | a webhook the moment something happens (that repo is read again; after a pull request also each watched repo with a hand-off whose current step is a pull request there), plus the REST API every 10 minutes (each watched repo, and the project board) as a safety net, with ETags (unchanged answers don't count against the limit) | a read-only fine-grained token per owner with the repository permissions Metadata, Contents, Issues, Pull requests, Actions and Commit statuses (for the `review-gate` status, in the repos of `GATE_REPOS`), and on the org's token the organization permission Projects (for the board, setting `BOARD`, default `vanoorschot-dev/1`); and the webhook secret |
-| Healthchecks.io | status and 30-day flips of each check | a read-only API key |
-| Agent VM | the exporter posts totals from Claude Code's logs; hooks, the status line and the doorbell post agent events | an Access service token |
+| Healthchecks.io | status and 30-day flips of each check, except `vm 100 update message` (it sends the updater's approval message, so it is no server) | a read-only API key |
+| Agent VM | the exporter posts totals from Claude Code's logs; hooks, the status line and the doorbell post agent events; the VM 100 updater posts its state | an Access service token, and the updater its own |
 
 Every change (webhook, agent event, usage report, poll) is pushed to the
 open streams at once.
@@ -70,6 +71,7 @@ See `src/config.js` for every setting and its default.
 | `GATE_REPOS` | The repos, as `owner/name,…`, where the `review-gate` workflow runs; default `vanoorschot-dev/assistant`. Only there does a green `review-gate` status, set by `github-actions[bot]`, give a Merge row. Add a repo here only once its gate runs. |
 | `PA_STATUS_REPO` | The repo, as `owner/name`, with the `PA status` issue the PA's tile is read from; default `vanoorschot-dev/agent-desk`. It must be one of the watched repos (`REPOS`); otherwise the PA is always idle. |
 | `DEFAULT_BRANCHES` | The branch each watched repo merges into where it isn't `master`, as `owner/name:branch,…`; default `vanoorschot-dev/webserver:main`. A runbook link counts only on that branch. A pair without `:branch` stops the service at start. |
+| `VM_UPDATE_SERVICE_CLIENT_ID` | The Client ID of the VM 100 updater's own Access service token (only the Client ID: the Client Secret stays on VM 100). Only that token may post `ingest/vm-update`. Unset or empty: nobody can, and the desk shows the update state as unknown. The installs the updater did are recorded in `updater-installs.json` in the data folder (`DATA_DIR`, default `/data`, next to `usage.json`), so they stay done after a restart. The same Client ID as `ACCESS_SERVICE_CLIENT_ID` stops the service at start: the exporter's token is shared and must not set the update state. |
 
 ### Setting up the GitHub webhook (Sebastiaan, once)
 

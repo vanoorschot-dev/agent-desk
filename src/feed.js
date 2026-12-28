@@ -9,6 +9,7 @@ import { FROM_OTHERS, itemKey } from './github.js'
 import { isOk } from './healthchecks.js'
 import { paActiveUntil, paIsWorking, paLastActive } from './pa.js'
 import { AGENT_ROLE_COUNT, FLOW, SUBAGENT_ROLES } from './roles.js'
+import { UNKNOWN as UNKNOWN_VM_UPDATE } from './vmupdate.js'
 import { countsAsWaiting, nextSteps } from './waiting.js'
 
 export function since(iso, now) {
@@ -125,21 +126,55 @@ const STEPS = {
     url: item.botCommentUrl ?? item.url,
     action: 'Answer'
   }),
-  // What ends the row: his report, after which the Secretary takes the
-  // install label off. Any report starting with "Installed" ends it, so a
-  // failed install is reported as "Install failed", which leaves the row.
-  install: (item, line) => ({
-    title: `Desktop session: install ${installRefs(line)} — ${item.title}`,
-    meta: `${item.runbook ? 'install it on the VM, then' : 'no runbook step named in the hand-off; when installed,'} post your report starting with "Installed" (or "Install failed" if it didn't work) on ${installRefs(line)}`,
-    url: item.runbook,
-    action: item.runbook ? 'Runbook' : null
-  }),
+  // By hand, what ends the row is his report, after which the Secretary
+  // takes the install label off. Any report starting with "Installed" ends
+  // it, so a failed install is reported as "Install failed", which leaves the
+  // row. Through the updater, the updater's state ends it (buildFeed); until
+  // then the updater waits for his passkey, and that row has no button: the
+  // approval is in the updater's message, never on the desk. A version the
+  // updater put back is never asked again: that row sends him to the runbook.
+  install: (item, line) => {
+    if (line.by === 'updater' && line.putBack) {
+      return {
+        title: `VM 100 updater: install ${installRefs(line)} — ${item.title}`,
+        meta: 'the VM 100 updater put this version back and will not ask for it again; see the runbook',
+        url: item.runbook,
+        action: item.runbook ? 'Runbook' : null
+      }
+    }
+    if (line.by === 'updater') {
+      return {
+        title: `VM 100 updater: install ${installRefs(line)} — ${item.title}`,
+        meta: 'goes through the VM 100 updater: it waits for your passkey approval in its message; the row leaves once the updater reports it installed',
+        url: null,
+        action: null
+      }
+    }
+    return {
+      title: `Desktop session: install ${installRefs(line)} by hand — ${item.title}`,
+      meta: `${item.runbook ? 'install it on the VM, then' : 'no runbook step named in the hand-off; when installed,'} post your report starting with "Installed" (or "Install failed" if it didn't work) on ${installRefs(line)}`,
+      url: item.runbook,
+      action: item.runbook ? 'Runbook' : null
+    }
+  },
   drag: (item) => ({
     title: `Drag ${ref(item)} to Ready — ${item.title}`,
     meta: 'top of Backlog, nothing open blocks it',
     url: item.boardUrl,
     action: 'Board'
   })
+}
+
+// The install items of repo `r` still to do. One recorded as done through
+// the updater leaves, whatever the live state says. Each other item gets
+// `updaterWait`: what the updater does with it (`passkey` or `put_back`)
+// while it goes through the updater, else null: by hand, with his
+// "Installed" report as before, also while the state is unknown or GitHub
+// didn't answer.
+function installsLeft(r, isUpdaterDone, updaterWaits) {
+  return (r.installs ?? [])
+    .filter((i) => !isUpdaterDone(r.repo.fullName, i))
+    .map((i) => ({ ...i, updaterWait: (i.updater && updaterWaits.get(i.updater.mergeCommit)) || null }))
 }
 
 // One row of "your next step" (owner only).
@@ -202,7 +237,12 @@ const NO_AGENTS = { roles: {}, lastRunResult: null, recent: [], limits: null }
 
 // `onLeftOut(key)` hears of each public item left out because it would still
 // name a private repo, so the collector can log it.
-export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS, timeZone = 'UTC', now = Date.now(), onLeftOut = () => {} }) {
+// `isUpdaterDone(fullName, item)` says whether an install is recorded as
+// done through the VM 100 updater (src/updaterdone.js). The owner feed also
+// gets `vmUpdate`, the update state as the store's view gives it, and
+// `updaterWaits`, per merge commit the updater hasn't installed yet what it
+// does with it (the collector's updaterWaits).
+export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS, isUpdaterDone = () => false, vmUpdate = UNKNOWN_VM_UPDATE, updaterWaits = new Map(), timeZone = 'UTC', now = Date.now(), onLeftOut = () => {} }) {
   const owner = viewer === 'owner'
   const priv = (real, hidden, isPrivate = true) => (owner || !isPrivate ? real : hidden)
   const repos = snapshot?.repos ?? []
@@ -223,7 +263,8 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
   }
 
   // --- Sebastiaan's next steps -------------------------------------------------
-  const { lines: waitingLines, queued, fixing: fixingLines, held: heldLines } = nextSteps(repos, snapshot?.board)
+  const stepRepos = repos.map((r) => ({ ...r, installs: installsLeft(r, isUpdaterDone, owner ? updaterWaits : new Map()) }))
+  const { lines: waitingLines, queued, fixing: fixingLines, held: heldLines } = nextSteps(stepRepos, snapshot?.board)
   const waitingFor = waitingLines.filter(countsAsWaiting)
   const queuedRefs = queued.map((q) => `${q.repo.name}#${q.number} (${clock(q.at, timeZone)})`)
   // The time of his answer is owner-only, like its text.
@@ -388,6 +429,8 @@ export function buildFeed(viewer, { snapshot, usage, health, agents = NO_AGENTS,
     // Usage numbers are not for public view: the public feed has no `usage`
     // field at all rather than an empty one.
     ...(owner ? { usage: usageBlock(usage, limits) } : {}),
+    // Owner only as well: the public feed has no `vmUpdate` field at all.
+    ...(owner ? { vmUpdate: vmUpdateBlock(vmUpdate, timeZone) } : {}),
     thread,
     health: healthTiles
   }
@@ -407,6 +450,63 @@ function usageBlock(usage, limits) {
     splitLabel: 'by repo: not known yet',
     split: [],
     limits
+  }
+}
+
+// The VM 100 update state in plain words: why a failed, put back or
+// cancelled update ended, a short fixed text per code.
+const VM_UPDATE_REASONS = {
+  check_failed: 'the checks failed',
+  check_not_started: 'the checks did not start',
+  answer_refused: 'the approval was refused',
+  expired: 'the request expired',
+  master_changed: 'master changed in the meantime',
+  unreachable: 'something could not be reached',
+  other: 'another reason'
+}
+// A test or a dry run must never look like an install: it has a `marker`,
+// and its text starts with it in capitals (idle aside: nothing runs then).
+const VM_UPDATE_MODES = { test: { marker: 'test', noun: 'test run (not an install)' }, 'dry-run': { marker: 'dry run', noun: 'dry run (not an install)' } }
+
+// Each state's look and text. `request` is the request's short commit,
+// `installed` the installed one's, `noun` what waits, `reason` the reason
+// in words, `at` the clock time of `checkedAt`.
+const VM_UPDATE_ROWS = {
+  unknown: () => ['grey', 'VM 100 update: state unknown'],
+  idle: () => ['quiet', 'VM 100 update: nothing waiting'],
+  // No card title: one request can hold the commits of several cards.
+  waiting: ({ request, noun }) => ['amber', `A VM 100 ${noun} waits for your passkey: check the code and the commit list in the message before you approve${request ? ` · request ${request}` : ''}`],
+  installing: () => ['neutral', 'VM 100 update: installing'],
+  // `at` is when the updater last checked the state, not when it installed.
+  installed: ({ installed, at }) => ['quiet', `VM 100 update: installed${installed ? ` ${installed}` : ''} (checked ${at})`],
+  failed: ({ reason }) => ['red', `VM 100 update failed: ${reason}`],
+  put_back: ({ reason }) => ['red', `VM 100 update put back: ${reason}`],
+  cancelled: ({ reason, at }) => ['quiet', `VM 100 update cancelled: ${reason} (checked ${at})`]
+}
+
+// The owner feed's `vmUpdate`, from the store's view: an unknown state says
+// nothing but that, and never "installed". Only states and short commits:
+// no code, link or title.
+function vmUpdateBlock(u, timeZone) {
+  const short = (sha) => (sha ? sha.slice(0, 7) : null)
+  const mode = u.state === 'idle' ? null : (VM_UPDATE_MODES[u.mode] ?? null)
+  const [look, text] = VM_UPDATE_ROWS[u.state]({
+    request: short(u.requestCommit),
+    installed: short(u.installedCommit),
+    noun: mode?.noun ?? 'update',
+    reason: VM_UPDATE_REASONS[u.reason] ?? 'no reason given',
+    at: u.checkedAt ? clock(u.checkedAt, timeZone) : ''
+  })
+  return {
+    state: u.state,
+    mode: u.mode,
+    requestShort: short(u.requestCommit),
+    installedShort: short(u.installedCommit),
+    reason: u.reason,
+    checkedAt: u.checkedAt,
+    look,
+    marker: mode?.marker ?? null,
+    text: mode ? `${mode.marker.toUpperCase()} · ${text}` : text
   }
 }
 

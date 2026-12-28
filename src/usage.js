@@ -2,8 +2,7 @@
 // summed up Claude Code's session logs. Only totals arrive here: no prompts,
 // no file names, no text. Format: docs/ingest.md.
 
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { readJson, writeJson } from './datafile.js'
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 // Also used for the repo of an agent event (src/events.js).
@@ -52,24 +51,20 @@ export function parseUsageReport(body) {
 }
 
 export function createUsageStore(dataDir) {
-  const file = join(dataDir, 'usage.json')
   let latest = null
 
   return {
     get: () => latest,
     async load() {
       try {
-        latest = JSON.parse(await readFile(file, 'utf8'))
+        latest = await readJson(dataDir, 'usage.json')
       } catch {
         latest = null // first start, or nothing sent yet
       }
     },
     async save(report) {
       latest = report
-      await mkdir(dataDir, { recursive: true })
-      // Write then rename, so a crash never leaves half a file.
-      await writeFile(`${file}.tmp`, JSON.stringify(report))
-      await rename(`${file}.tmp`, file)
+      await writeJson(dataDir, 'usage.json', report)
     }
   }
 }

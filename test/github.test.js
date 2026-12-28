@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { closedBy, compareLinkIn, createGitHub, describeEvent, lookFirstIn, openLinkIn, readRepo, readThread, roleOf, runbookIn, stepLink, stepsIn } from '../src/github.js'
+import { closedBy, commitContains, compareLinkIn, createGitHub, describeEvent, installByUpdaterIn, lookFirstIn, openLinkIn, readRepo, readThread, roleOf, runbookIn, stepLink, stepsIn } from '../src/github.js'
 import { createEventStore } from '../src/events.js'
 import { assertNoPrivateNames, buildFeed } from '../src/feed.js'
 import { nextSteps } from '../src/waiting.js'
@@ -866,9 +866,10 @@ test('items with the install label whose change is in, with the runbook step fro
   ])
   const r = await readRepo(gh, 'vanoorschot-dev/link-pilot', cfg, NOW)
   assert.deepEqual(r.installs, [
-    { kind: 'issue', number: 931, title: 'Example install', url: 'u931', createdAt: ago(900), mergedAt: ago(65), labelAt: ago(60), runbook: step, handedOff: true, blockedBy: [] },
+    // not in the updater's repo: installed by hand
+    { kind: 'issue', number: 931, title: 'Example install', url: 'u931', createdAt: ago(900), mergedAt: ago(65), labelAt: ago(60), runbook: step, handedOff: true, handOffAt: ago(70), blockedBy: [], updater: null },
     // the bot's comment is no hand-off
-    { kind: 'pr', number: 932, title: 'Example change', url: 'u932', createdAt: ago(800), mergedAt: ago(40), labelAt: null, runbook: null, handedOff: false, blockedBy: [] }
+    { kind: 'pr', number: 932, title: 'Example change', url: 'u932', createdAt: ago(800), mergedAt: ago(40), labelAt: null, runbook: null, handedOff: false, handOffAt: null, blockedBy: [], updater: null }
   ])
 })
 
@@ -994,13 +995,13 @@ test('a report on one install makes the next waiting install the current row', a
   // Two waiting installs of different runbooks: the one that got in first is his.
   const separate = (n) => (n === 931 ? RUNBOOK : other)
   assert.deepEqual(await rows({ 931: [], 932: [] }, separate), {
-    waiting: ['Desktop session: install link-pilot#931'],
+    waiting: ['Desktop session: install link-pilot#931 by hand'],
     held: ['install link-pilot#932: waits for link-pilot#931 to be installed first']
   })
-  assert.deepEqual(await rows({ 931: [byMe('Installed.')], 932: [] }, separate), { waiting: ['Desktop session: install link-pilot#932'], held: [] })
+  assert.deepEqual(await rows({ 931: [byMe('Installed.')], 932: [] }, separate), { waiting: ['Desktop session: install link-pilot#932 by hand'], held: [] })
   // Two of the same runbook are one row; his report on the first leaves the second.
-  assert.deepEqual((await rows({ 931: [], 932: [] })).waiting, ['Desktop session: install link-pilot#932 and link-pilot#931'])
-  assert.deepEqual(await rows({ 931: [byMe('Installed.')], 932: [] }), { waiting: ['Desktop session: install link-pilot#932'], held: [] })
+  assert.deepEqual((await rows({ 931: [], 932: [] })).waiting, ['Desktop session: install link-pilot#932 and link-pilot#931 by hand'])
+  assert.deepEqual(await rows({ 931: [byMe('Installed.')], 932: [] }), { waiting: ['Desktop session: install link-pilot#932 by hand'], held: [] })
 })
 
 test('a label event not on the last page of events leaves the label time unknown', async () => {
@@ -1185,4 +1186,160 @@ test("someone else's pull request from the bot's fork, or with the PA's email, i
   const prs = new Map([[12, { title: 'T', author: 'stranger', headSha: 'pa1' }]])
   const opened = { type: 'PullRequestEvent', payload: { action: 'opened', number: 12 }, actor: { login: 'stranger' }, created_at: ago(2) }
   assert.equal(describeEvent(opened, pub, cfg, new Set(['pa1']), prs), null)
+})
+
+// --- installs through the VM 100 updater ---------------------------------------
+
+const MERGE = 'c'.repeat(40)
+const UPDATER_FILE = 'projects/agent-factory/results/doorbell/secretary-doorbell'
+const UPDATER_RUNBOOK = 'https://github.com/vanoorschot-dev/assistant/blob/master/docs/runbook.md#step-20'
+const MERGE_HERE = 'Merge here: https://github.com/vanoorschot-dev/assistant/pull/950'
+// The bot's hand-off for an install through the updater; `lines` replaces
+// the lines after READY TO MERGE.
+const updaterHandOff = (lines = [MERGE_HERE, 'Docs: none, because it is a test', `Install: ${UPDATER_RUNBOOK}`, 'Install by: updater']) => [READY, ...lines].join('\n')
+const mergedPr = (over = {}) => ({ number: 950, merged_at: ago(30), merge_commit_sha: MERGE, body: 'Closes #901', changed_files: 3, ...over })
+const updaterFiles = [{ filename: UPDATER_FILE }, { filename: 'docs/decisions.md', status: 'modified' }, { filename: 'projects/agent-factory/results/doorbell/test_secretary_doorbell.py' }]
+
+// readRepo of one repo with one merged install item #901 (an issue, unless
+// `item` says otherwise), whose comments are `comments`; `pr`, `files` and
+// `pulls` are what GitHub answers for its pull request (an Error: GitHub
+// fails); `warnings` collects what is logged. Returns the item's `updater`.
+async function updaterOf({ fullName = 'vanoorschot-dev/assistant', item = {}, comments = [byBot(updaterHandOff(), 40)], pr = mergedPr(), files = updaterFiles, pulls = [], warnings = [] } = {}) {
+  const base = `/repos/${fullName}`
+  const answer = (value) => () => {
+    if (value instanceof Error) throw value
+    return value
+  }
+  const gh = fakeGh([
+    [`${base}/issues?state=all&labels=needs-install`, [{ number: 901, state: 'closed', title: 'Updater change', html_url: 'u901', created_at: ago(900), closed_at: ago(30), ...item }]],
+    [`${base}/issues?state=open&labels=needs-sebastiaan`, []],
+    [`${base}/issues/901/comments`, comments],
+    [`${base}/issues/901/events`, [{ event: 'labeled', label: { name: 'needs-install' }, created_at: ago(35) }]],
+    [`${base}/pulls/950/files`, answer(files)],
+    [`${base}/pulls/950`, answer(pr)],
+    [`${base}/pulls/901/files`, answer(files)],
+    [`${base}/pulls/901`, answer(pr)],
+    [`${base}/pulls?head=`, pulls],
+    [`${base}/`, []],
+    [base, { private: true }]
+  ])
+  const r = await readRepo(gh, fullName, cfg, NOW, { warn: (m) => warnings.push(m) })
+  return r.installs[0].updater
+}
+
+test('an install through the updater: every condition holds', async () => {
+  assert.deepEqual(await updaterOf(), { mergeCommit: MERGE })
+  // a pull request with the label is its own pull request
+  assert.deepEqual(await updaterOf({ item: { pull_request: { merged_at: ago(30) } }, pr: mergedPr({ number: 901, body: '' }) }), { mergeCommit: MERGE })
+  // without a "Merge here:" line, the pull request from the branch of the compare link
+  const compareLink = 'https://github.com/vanoorschot-dev/assistant/compare/master...vanoorschot-assistant:assistant:updater-change?quick_pull=1&title=Change&body=Closes+%23901'
+  const viaCompare = updaterHandOff(['Docs: none, because it is a test', `Install: ${UPDATER_RUNBOOK}`, 'Install by: updater', 'Open the pull request here', compareLink])
+  assert.deepEqual(await updaterOf({ comments: [byBot(viaCompare)], pulls: [{ number: 949, merged_at: null }, { number: 950, merged_at: ago(30) }] }), { mergeCommit: MERGE })
+  // two merged from that branch: which one is not clear
+  assert.equal(await updaterOf({ comments: [byBot(viaCompare)], pulls: [{ number: 950, merged_at: ago(30) }, { number: 948, merged_at: ago(90) }] }), null)
+})
+
+test('condition 1: only an item in the updater repo', async () => {
+  assert.equal(await updaterOf({ fullName: 'vanoorschot-dev/link-pilot' }), null)
+})
+
+test('condition 2: "Install by: updater" directly below "Install:", in the bot\'s newest hand-off only', async () => {
+  const lines = (installBy) => updaterHandOff([MERGE_HERE, `Install: ${UPDATER_RUNBOOK}`, ...installBy])
+  const cases = {
+    'no line': [byBot(lines([]))],
+    'not directly below': [byBot(lines(['', 'Install by: updater']))],
+    'more on the line': [byBot(lines(['Install by: updater, please']))],
+    'another case': [byBot(lines(['install by: updater']))],
+    'only above the Install line': [byBot(updaterHandOff([MERGE_HERE, 'Install by: updater', `Install: ${UPDATER_RUNBOOK}`]))],
+    // the line from someone else's comment, also a whole hand-off by them, or by Sebastiaan
+    "a stranger's comment": [byBot(lines([]), 40), { user: { login: 'stranger' }, body: updaterHandOff(), created_at: ago(20) }],
+    "Sebastiaan's comment": [byBot(lines([]), 40), byMe(updaterHandOff(), 20)],
+    // only the bot's newest hand-off counts
+    'an older hand-off': [byBot(updaterHandOff(), 60), byBot(lines([]), 40)],
+    // a bot comment that is no hand-off doesn't count
+    'no hand-off': [byBot(`Install: ${UPDATER_RUNBOOK}\nInstall by: updater`)]
+  }
+  for (const [name, comments] of Object.entries(cases)) assert.equal(await updaterOf({ comments }), null, name)
+  // a later bot comment that is no hand-off leaves the newest hand-off as it is
+  assert.deepEqual(await updaterOf({ comments: [byBot(updaterHandOff(), 60), byBot('Thanks.', 10)] }), { mergeCommit: MERGE })
+  // a line that ends in "\r\n" is the same line
+  assert.deepEqual(await updaterOf({ comments: [byBot(updaterHandOff().replaceAll('\n', '\r\n'))] }), { mergeCommit: MERGE })
+})
+
+test('condition 3: the merged pull request and its merge commit, from GitHub', async () => {
+  const cases = {
+    'not merged': { pr: mergedPr({ merged_at: null }) },
+    'no merge commit': { pr: mergedPr({ merge_commit_sha: null }) },
+    'a short merge commit': { pr: mergedPr({ merge_commit_sha: 'c'.repeat(7) }) },
+    'closes another issue': { pr: mergedPr({ body: 'Closes #902' }) },
+    'GitHub did not answer': { pr: new Error('GitHub answered 502') },
+    'Merge here in another repo': { comments: [byBot(updaterHandOff(['Merge here: https://github.com/vanoorschot-dev/webserver/pull/950', `Install: ${UPDATER_RUNBOOK}`, 'Install by: updater']))] },
+    'no pull request named': { comments: [byBot(updaterHandOff([`Install: ${UPDATER_RUNBOOK}`, 'Install by: updater']))] }
+  }
+  for (const [name, over] of Object.entries(cases)) assert.equal(await updaterOf(over), null, name)
+  // a failed read is logged with the item and GitHub's answer, nothing more
+  const warnings = []
+  await updaterOf({ pr: new Error('GitHub /repos/vanoorschot-dev/assistant/pulls/950 answered 502'), warnings })
+  assert.deepEqual(warnings, ['agent-desk: assistant#901: could not check the install through the updater, so by hand: GitHub /repos/vanoorschot-dev/assistant/pulls/950 answered 502'])
+  // a check that simply fails is no error and logs nothing
+  const quiet = []
+  await updaterOf({ pr: mergedPr({ merged_at: null }), warnings: quiet })
+  assert.deepEqual(quiet, [])
+})
+
+test('condition 4: the pull request changed only files the updater may install', async () => {
+  const cases = {
+    'another file': [...updaterFiles, { filename: 'projects/agent-factory/results/doorbell/install.sh' }],
+    'the file name elsewhere': [{ filename: 'scripts/secretary-doorbell' }],
+    'a test elsewhere': [{ filename: 'projects/agent-factory/results/test_doorbell.py' }],
+    'a test in a folder below': [{ filename: 'projects/agent-factory/results/doorbell/sub/test_x.py' }],
+    'renamed from another file': [{ filename: 'docs/old-script.md', previous_filename: 'scripts/run.sh', status: 'renamed' }],
+    'no name': [{}],
+    // a runbook can carry a step by hand: no .md file named runbook…, nor one in a runbook… folder
+    'a runbook': [{ filename: UPDATER_FILE }, { filename: 'projects/x/results/y/runbook.md' }],
+    'a runbook with more in its name': [{ filename: 'docs/runbook-install.md' }],
+    'a runbook at the top': [{ filename: 'Runbook.md' }],
+    'in a runbook folder': [{ filename: 'docs/runbooks/vm-100.md' }],
+    'renamed from a runbook': [{ filename: 'docs/old-steps.md', previous_filename: 'docs/runbook.md', status: 'renamed' }]
+  }
+  for (const [name, files] of Object.entries(cases)) assert.equal(await updaterOf({ files, pr: mergedPr({ changed_files: files.length }) }), null, name)
+  // a list shorter than GitHub's own count may be cut off: refused
+  assert.equal(await updaterOf({ pr: mergedPr({ changed_files: 4 }) }), null)
+  assert.equal(await updaterOf({ pr: mergedPr({ changed_files: undefined }) }), null)
+  assert.equal(await updaterOf({ files: new Error('GitHub answered 500') }), null)
+  // renamed between allowed files, and a removed one, are fine
+  const renamed = [{ filename: 'docs/new.md', previous_filename: 'docs/old.md', status: 'renamed' }, { filename: UPDATER_FILE, status: 'removed' }]
+  assert.deepEqual(await updaterOf({ files: renamed, pr: mergedPr({ changed_files: 2 }) }), { mergeCommit: MERGE })
+  // "runbook" only counts at the start of a name: other .md files are fine
+  const notRunbooks = [{ filename: 'docs/my-runbook.md' }, { filename: 'projects/x/notes-runbook/notes.md' }]
+  assert.deepEqual(await updaterOf({ files: notRunbooks, pr: mergedPr({ changed_files: 2 }) }), { mergeCommit: MERGE })
+})
+
+test('the installed commit contains the merge commit only when GitHub compares it ahead or identical', async () => {
+  const INSTALLED = 'b'.repeat(40)
+  const asked = []
+  const gh = (status) => ({
+    get: async (path, owner) => {
+      asked.push([path, owner])
+      return { status, ahead_by: 1 }
+    }
+  })
+  assert.equal(await commitContains(gh('ahead'), 'vanoorschot-dev/assistant', MERGE, INSTALLED), true)
+  assert.equal(await commitContains(gh('identical'), 'vanoorschot-dev/assistant', MERGE, INSTALLED), true)
+  assert.equal(await commitContains(gh('behind'), 'vanoorschot-dev/assistant', MERGE, INSTALLED), false)
+  assert.equal(await commitContains(gh('diverged'), 'vanoorschot-dev/assistant', MERGE, INSTALLED), false)
+  assert.deepEqual(asked[0], [`/repos/vanoorschot-dev/assistant/compare/${MERGE}...${INSTALLED}?per_page=1`, 'vanoorschot-dev'])
+  // anything but two full commits isn't even asked
+  asked.length = 0
+  assert.equal(await commitContains(gh('ahead'), 'vanoorschot-dev/assistant', 'master', INSTALLED), false)
+  assert.equal(await commitContains(gh('ahead'), 'vanoorschot-dev/assistant', MERGE, null), false)
+  assert.deepEqual(asked, [])
+  await assert.rejects(commitContains({ get: async () => { throw new Error('GitHub answered 404') } }, 'vanoorschot-dev/assistant', MERGE, INSTALLED), /404/)
+})
+
+test('installByUpdaterIn reads the line below the first Install line', () => {
+  assert.equal(installByUpdaterIn(updaterHandOff()), true)
+  assert.equal(installByUpdaterIn(`**Install:** <${UPDATER_RUNBOOK}>\nInstall by: updater`), true)
+  assert.equal(installByUpdaterIn('Install by: updater'), false)
+  assert.equal(installByUpdaterIn(null), false)
 })

@@ -78,8 +78,9 @@ redacted or absent in the public feed.
 | `activity` | `[{ at, role, who, text }]` | GitHub activity, newest first. `role`: `me`, `pa`, `assistant`, `reviewer`, `builder`, `server`. |
 | `recent` | `[{ at, who, text }]` | The last 20 agent events, newest first. See "Recent" below. |
 | `usage` | `{ days: [{ date, tokens }], sessions, tokens, tokensScope, splitLabel, split: [{ name, pct }], limits? }` | *owner*: only in the owner feed; the public feed has no `usage` field at all, see "Usage" below. `date` is `YYYY-MM-DD`. `tokensScope` says what the numbers count: `sessions on the agent VM only`. `split` is `[]` and `splitLabel` `by repo: not known yet` until the exporter can tell repos apart. `limits`: see "Plan limits" below. |
+| `vmUpdate` | `{ state, mode, requestShort, installedShort, reason, checkedAt, look, marker, text }` | *owner*: only in the owner feed; the public feed has no `vmUpdate` field at all. The VM 100 updater's state, see "VM 100 update" below. |
 | `thread` | `{ title, url \| null, messages: [{ at, role, who, text }] }` | One finished task: the newest merged pull request. A public repo's story that names a private repo (in its title or a comment) is skipped for the next newest, with one log line. Text *owner*. |
-| `health` | `[{ name, ok, text }]` | Server tiles. Details *owner*. |
+| `health` | `[{ name, ok, text }]` | Server tiles: one per Healthchecks check, except `vm 100 update message` (exactly that name), which sends the updater's approval message and goes down after every message by design. Details *owner*. |
 
 ### Status
 
@@ -181,7 +182,7 @@ order):
 | `open` | An issue with the label whose newest bot comment is the hand-off (its first line starts with `READY TO MERGE:`), that hand-off has a compare link, and no pull request is open for it yet | `Open the pull request for` | `Open PR` | the link from the hand-off, exactly as written (see below) |
 | `step` | An issue with the label whose newest bot comment is the hand-off, and that hand-off has a `Your steps:` block (see below): its first step GitHub doesn't show as done. It takes the place of the issue's `open` or `merge` row. It may have a second button, `lookFirst` (see "Look first" below). | the step's own words from the hand-off; `meta` is `step <n> of <count> in the hand-off on <repo>#<n> — <title>` | `Open` | the step's link (see below) |
 | `answer` | Anything with the label whose newest bot comment is not the hand-off | `Answer <repo>#<n> — <first line of that comment>` (the item's title when the bot has no comment); `meta` is the item's title | `Answer` | the bot's newest comment (the item if there is none) |
-| `install` | An issue with the label `needs-install` that is closed (the merge closed it), or a pull request with that label that is merged. An open one gives no row yet: the install comes after the merge. Only one at a time (see below). `meta` says what ends the row: `… post your report starting with "Installed" (or "Install failed" if it didn't work) on <repo>#<n>`. | `Desktop session: install <repo>#<n>` (`and <repo>#<n>` for each item it also covers) | `Runbook` | the runbook step from the bot (see below) |
+| `install` | An issue with the label `needs-install` that is closed (the merge closed it), or a pull request with that label that is merged. An open one gives no row yet: the install comes after the merge. Only one at a time (see below). By hand, `meta` says what ends the row: `… post your report starting with "Installed" (or "Install failed" if it didn't work) on <repo>#<n>`. Through the VM 100 updater, see "Installs through the updater" below. | by hand: `Desktop session: install <repo>#<n> by hand` (`and <repo>#<n>` for each item it also covers, before `by hand`); through the updater: `VM 100 updater: install <repo>#<n>` | by hand, and a version the updater put back: `Runbook`; waiting for the updater: `null` | by hand, and a version the updater put back: the runbook step from the bot (see below); waiting for the updater: `null` |
 | `drag` | One of the top 2 cards in the board's Backlog column whose "blocked by" issues are all closed | `Drag <repo>#<n> to Ready` | `Board` | the board |
 
 A row without a link has `url` and `action` `null`: no button rather than a
@@ -234,6 +235,66 @@ link the desk made up.
   page (up to 100) of those from the last 30 days. A report outside that
   leaves the row until the Secretary takes the label off. The desk reads
   the report at the webhook for the comment, or at the next poll.
+
+- **Installs through the updater.** Every install is by hand, with the row
+  and the report above, unless **all** of these hold; then the VM 100
+  updater installs it, and the item leaves its row without a report:
+  1. the item is in `vanoorschot-dev/assistant`;
+  2. the bot's newest hand-off on it (a comment by the bot whose first line
+     starts with `READY TO MERGE:`) has a line exactly `Install by: updater`
+     directly below its `Install:` line. Only the bot's own comment counts,
+     never anyone else's, and only its newest hand-off;
+  3. its merged pull request is found: for a pull request with the label,
+     itself; for an issue, the one on the hand-off's `Merge here:` line (in
+     the same repo), or else the only merged one from the branch of the
+     hand-off's compare link, and its description must close the issue.
+     Its merge commit comes from GitHub's API, never from a comment;
+  4. every file that pull request changed, and every file it renamed one
+     from (GitHub's list of its files, all pages, which must be as long as
+     GitHub's own count of changed files, so a list that may be cut off is
+     refused), is the updater's own file
+     `projects/agent-factory/results/doorbell/secretary-doorbell`, a test
+     `projects/agent-factory/results/doorbell/test_*.py`, or a file ending
+     in `.md` that is no runbook: not one whose file name starts with
+     `runbook` (`runbook.md`, `runbook-x.md`, any case), nor one in a folder
+     whose name does, because a runbook can carry a step by hand. This list
+     is fixed in the desk's code, never taken from a hand-off or the repo;
+  5. the update state (see "VM 100 update") is not unknown, and GitHub's
+     compare of `<merge commit>...<installedCommit>` says `ahead` or
+     `identical`: the installed commit contains the merge commit.
+
+  **Once done, it stays done.** The moment all five held, the desk records
+  the item (repo, number, merge commit) in `updater-installs.json` in its
+  data folder (`docs/ingest.md`), and from then on it has no row, whatever
+  the live state says (unknown after a restart of the desk or while VM 100
+  is down) and also when the hand-off is no longer among the comments read
+  (after 30 days). The record no longer counts when `needs-install` is set
+  again after it, when the item names another merge commit, or when the
+  bot's newest hand-off among the comments read is newer than the record
+  and doesn't go through the updater (1–4 don't hold for it: a later
+  install by hand on the same item): then the rows below apply again. A
+  missing or unreadable file is nothing recorded.
+
+  When 1–4 hold and GitHub says 5 doesn't yet (`behind` or `diverged`), the
+  row is `VM 100 updater: install <repo>#<n> — <title>`, with `meta`
+  `goes through the VM 100 updater: it waits for your passkey approval in
+  its message; the row leaves once the updater reports it installed`, and
+  no button: the approval is in the updater's message, never on the desk.
+  While the state is `put_back` and GitHub's compare says its
+  `requestCommit` contains the merge commit (this version was the one put
+  back), the updater won't ask for it again: `meta` is then
+  `the VM 100 updater put this version back and will not ask for it again;
+  see the runbook`, with the `Runbook` button of the hand-off's runbook
+  step (none without one).
+  In every other case (a check fails, GitHub doesn't answer, the state is
+  unknown) the row is by hand. A row for several items of the same runbook
+  goes through the updater only when every one of them does. The compares
+  are asked once per merge commit and commit of the state: after a poll, a
+  webhook, or a new state from the updater.
+
+  The public feed has no rows, and its count `stats.waiting` uses only the
+  recorded installs, never the live state: it doesn't change when the
+  state turns unknown, so it can't tell whether the updater is alive.
 
 - **The gate decides which pull requests are shown**, not whether to merge:
   green only says the Secretary handed off this commit, so `meta` sends
@@ -370,6 +431,49 @@ link the desk made up.
   count, nor do `held` lines. The `me` agent's `status` (`3 waiting`) and
   `since` use the same rows. The public feed has no rows, no `fixing` or
   `held` lines, no step text and no links.
+
+### VM 100 update
+
+`vmUpdate` is in the owner feed only. The public feed, the public stream and
+the starting feed have no `vmUpdate` field, no empty one, and no push when
+the state changes. It comes from the updater itself (`docs/ingest.md`,
+"The VM 100 update state"), and is information only: the page shows no
+button for it, and nothing in it is a code, a link or a commit title.
+
+- `state`: one of the updater's seven states, or `unknown` when none came,
+  or the last one was checked more than 5 minutes ago or more than 1 minute
+  ahead of the desk's clock. An unknown state has `mode`, `requestShort`,
+  `installedShort`, `reason` and `checkedAt` `null`, and never says
+  installed.
+- `mode`: `install`, `dry-run`, `test` or `null`, as sent.
+- `requestShort`, `installedShort`: the first 7 characters of the request's
+  and the installed commit, or `null`.
+- `reason`: the updater's reason code, or `null`.
+- `checkedAt`: when the updater last confirmed this state, or `null`.
+- `look`: how the page draws it: `grey`, `quiet`, `amber`, `neutral` or
+  `red`.
+- `marker`: `test` or `dry run` for those modes (not with `idle`), else
+  `null`. The page shows it clearly: a test or dry run must never look like
+  an install. Its `text` starts with `TEST · ` or `DRY RUN · ` too.
+- `text`: the line to show, ready made (clock times in `TIME_ZONE`):
+
+| `state` | `look` | `text` |
+|---|---|---|
+| `unknown` | `grey` | `VM 100 update: state unknown` |
+| `idle` | `quiet` | `VM 100 update: nothing waiting` |
+| `waiting`, mode `install` | `amber` | `A VM 100 update waits for your passkey: check the code and the commit list in the message before you approve · request 0123456` (no card title: one request can hold the commits of several cards) |
+| `waiting`, mode `test` or `dry-run` | `amber` | `TEST · A VM 100 test run (not an install) waits for your passkey: …` or `DRY RUN · A VM 100 dry run (not an install) waits for your passkey: …` |
+| `installing` | `neutral` | `VM 100 update: installing` |
+| `installed` | `quiet` | `VM 100 update: installed 89abcde (checked 09:00)`: the time the updater last checked the state (`checkedAt`), not when it installed |
+| `failed` | `red` | `VM 100 update failed: <reason>` |
+| `put_back` | `red` | `VM 100 update put back: <reason>` |
+| `cancelled` | `quiet` | `VM 100 update cancelled: <reason> (checked 09:00)` |
+
+`<reason>` is a few fixed words per code: `check_failed` the checks failed,
+`check_not_started` the checks did not start, `answer_refused` the approval
+was refused, `expired` the request expired, `master_changed` master changed
+in the meantime, `unreachable` something could not be reached, `other`
+another reason, and `no reason given` without one.
 
 ### Recent
 

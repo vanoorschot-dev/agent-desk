@@ -463,7 +463,7 @@ test('every kind of next step, with its button and link', () => {
     { kind: 'open', title: 'Open the pull request for link-pilot#901 — Make a PR', meta: 'handed off, no pull request yet', at: ago(50), url: compare.url, action: 'Open PR' },
     { kind: 'answer', title: 'Answer link-pilot#902 — Which port should the service use?', meta: 'A question', at: ago(40), url: 'c2', action: 'Answer' },
     // the row says what ends it
-    { kind: 'install', title: 'Desktop session: install link-pilot#905 — Example install', meta: 'install it on the VM, then post your report starting with "Installed" (or "Install failed" if it didn\'t work) on link-pilot#905', at: ago(25), url: runbook, action: 'Runbook' },
+    { kind: 'install', title: 'Desktop session: install link-pilot#905 by hand — Example install', meta: 'install it on the VM, then post your report starting with "Installed" (or "Install failed" if it didn\'t work) on link-pilot#905', at: ago(25), url: runbook, action: 'Runbook' },
     { kind: 'drag', title: 'Drag link-pilot#906 to Ready — Example card', meta: 'top of Backlog, nothing open blocks it', at: ago(15), url: card.boardUrl, action: 'Board' }
   ])
   // The drag row is a suggestion: it isn't counted as waiting.
@@ -505,7 +505,7 @@ test('two installs for the same runbook file: one row naming both issues', () =>
   inp.snapshot.repos[1].installs = [install(runbook, { number: 904, url: 'u4', mergedAt: ago(90) }), install(`${runbook.split('#')[0]}#step-4`, { number: 905, title: 'Newer install' })]
   const f = buildFeed('owner', inp)
   assert.deepEqual(f.waiting.map((w) => [w.title, w.meta, w.url]), [[
-    'Desktop session: install link-pilot#905 and link-pilot#904 — Newer install',
+    'Desktop session: install link-pilot#905 and link-pilot#904 by hand — Newer install',
     'install it on the VM, then post your report starting with "Installed" (or "Install failed" if it didn\'t work) on link-pilot#905 and link-pilot#904',
     `${runbook.split('#')[0]}#step-4`
   ]])
@@ -521,7 +521,7 @@ test('what has to wait is under the Secretary, in the owner feed only', () => {
     install('https://github.com/vanoorschot-dev/link-pilot/blob/master/docs/other.md', { number: 905, url: 'u5' })
   ]
   const f = buildFeed('owner', inp)
-  assert.deepEqual(f.waiting.map((w) => w.title), ['Desktop session: install link-pilot#904 — Example install'])
+  assert.deepEqual(f.waiting.map((w) => w.title), ['Desktop session: install link-pilot#904 by hand — Example install'])
   // longest waiting first
   assert.deepEqual(f.held, [
     { text: 'open the pull request for link-pilot#901: blocked by webserver#940', at: ago(50), url: 'u901' },
@@ -758,6 +758,157 @@ test('unknown usage is said, not guessed', () => {
   assert.equal(f.usage.splitLabel, 'by repo: not known yet')
   const none = buildFeed('public', { snapshot: null, usage: null, health: null, now: NOW })
   assert.equal(none.stats.uptime30d, null)
+})
+
+// --- the VM 100 update state ---------------------------------------------------
+
+const REQUEST = 'a'.repeat(40)
+const INSTALLED = 'b'.repeat(40)
+// The store's view of a believed state, checked at 12:59 in Amsterdam.
+const vmView = (over = {}) => ({ state: 'waiting', mode: 'install', requestCommit: REQUEST, installedCommit: INSTALLED, reason: null, checkedAt: ago(1), ...over })
+const vmBlock = (view) => buildFeed('owner', input({ vmUpdate: view, timeZone: 'Europe/Amsterdam' })).vmUpdate
+const lookAndText = (view) => {
+  const b = vmBlock(view)
+  return [b.look, b.marker, b.text]
+}
+
+test('the update state block: each state its look and text', () => {
+  const waitingText = 'A VM 100 update waits for your passkey: check the code and the commit list in the message before you approve · request aaaaaaa'
+  assert.deepEqual(lookAndText(vmView({ state: 'idle', mode: null, requestCommit: null })), ['quiet', null, 'VM 100 update: nothing waiting'])
+  assert.deepEqual(lookAndText(vmView()), ['amber', null, waitingText])
+  assert.deepEqual(lookAndText(vmView({ state: 'installing' })), ['neutral', null, 'VM 100 update: installing'])
+  assert.deepEqual(lookAndText(vmView({ state: 'installed', installedCommit: REQUEST })), ['quiet', null, 'VM 100 update: installed aaaaaaa (checked 12:59)'])
+  assert.deepEqual(lookAndText(vmView({ state: 'failed', reason: 'check_failed' })), ['red', null, 'VM 100 update failed: the checks failed'])
+  assert.deepEqual(lookAndText(vmView({ state: 'put_back', reason: 'master_changed' })), ['red', null, 'VM 100 update put back: master changed in the meantime'])
+  assert.deepEqual(lookAndText(vmView({ state: 'cancelled', reason: 'expired' })), ['quiet', null, 'VM 100 update cancelled: the request expired (checked 12:59)'])
+  assert.deepEqual(lookAndText(vmView({ state: 'failed' })), ['red', null, 'VM 100 update failed: no reason given'])
+  assert.deepEqual(vmBlock(vmView()), {
+    state: 'waiting',
+    mode: 'install',
+    requestShort: 'aaaaaaa',
+    installedShort: 'bbbbbbb',
+    reason: null,
+    checkedAt: ago(1),
+    look: 'amber',
+    marker: null,
+    text: waitingText
+  })
+})
+
+test('every reason has a few words of its own', () => {
+  const reasons = ['check_failed', 'check_not_started', 'answer_refused', 'expired', 'master_changed', 'unreachable', 'other']
+  const texts = reasons.map((reason) => vmBlock(vmView({ state: 'failed', reason })).text)
+  assert.equal(new Set(texts).size, reasons.length)
+  for (const text of texts) assert.doesNotMatch(text, /no reason given|_/)
+})
+
+test('a waiting test or dry run is marked and never looks like an install', () => {
+  for (const [mode, marker, start] of [['test', 'test', 'TEST · A VM 100 test run (not an install) waits'], ['dry-run', 'dry run', 'DRY RUN · A VM 100 dry run (not an install) waits']]) {
+    const [look, shownMarker, text] = lookAndText(vmView({ mode }))
+    assert.equal(look, 'amber')
+    assert.equal(shownMarker, marker)
+    assert.ok(text.startsWith(start), text)
+    assert.doesNotMatch(text, /A VM 100 update waits/)
+    // its other states say so too
+    assert.ok(vmBlock(vmView({ mode, state: 'installed' })).text.startsWith(`${marker.toUpperCase()} · `))
+  }
+})
+
+test('an unknown state says only that, and never installed', () => {
+  const unknown = { state: 'unknown', mode: null, requestCommit: null, installedCommit: null, reason: null, checkedAt: null }
+  assert.deepEqual(vmBlock(unknown), { state: 'unknown', mode: null, requestShort: null, installedShort: null, reason: null, checkedAt: null, look: 'grey', marker: null, text: 'VM 100 update: state unknown' })
+  // and so is a feed built without any state
+  const none = buildFeed('owner', input()).vmUpdate
+  assert.equal(none.state, 'unknown')
+  assert.doesNotMatch(none.text, /installed/)
+})
+
+test('the public feed has nothing of the update state, not even an empty field', () => {
+  for (const view of [vmView(), vmView({ state: 'failed', reason: 'unreachable' }), vmView({ state: 'unknown' })]) {
+    const pub = buildFeed('public', input({ vmUpdate: view }))
+    assert.equal(keysDeep(pub).includes('vmUpdate'), false)
+    assert.doesNotMatch(JSON.stringify(pub), /VM 100|passkey|aaaaaaa|bbbbbbb/)
+  }
+  assert.equal(keysDeep(startingFeed(NOW)).includes('vmUpdate'), false)
+})
+
+// An install item the updater may do, merged as `MERGE`, in link-pilot#905.
+const MERGE = 'c'.repeat(40)
+const updaterInput = (over = {}) => {
+  const inp = waitingInput([])
+  inp.snapshot.repos[1].installs = [install(runbook, { updater: { mergeCommit: MERGE } })]
+  return { ...inp, vmUpdate: vmView({ state: 'installed' }), ...over }
+}
+const installRow = (f) => f.waiting.find((w) => w.kind === 'install') ?? null
+const HAND_TITLE = 'Desktop session: install link-pilot#905 by hand — Example install'
+const recordedDone = (fullName, item) => fullName === 'vanoorschot-dev/link-pilot' && item.number === 905
+
+test('an install recorded as done through the updater leaves its row, whatever the live state', () => {
+  for (const vmUpdate of [vmView({ state: 'installed' }), vmView({ state: 'unknown' })]) {
+    const inp = updaterInput({ vmUpdate, isUpdaterDone: recordedDone })
+    const f = buildFeed('owner', inp)
+    assert.equal(installRow(f), null)
+    assert.equal(f.stats.waiting, 0)
+    assert.equal(buildFeed('public', inp).stats.waiting, 0)
+  }
+})
+
+test('the public count comes from the records only, never from the live state', () => {
+  const live = updaterInput({ updaterWaits: new Map([[MERGE, 'passkey']]) })
+  const unknown = updaterInput({ vmUpdate: vmView({ state: 'unknown' }), updaterWaits: new Map() })
+  assert.equal(buildFeed('public', live).stats.waiting, buildFeed('public', unknown).stats.waiting)
+  assert.equal(buildFeed('public', live).stats.waiting, 1)
+})
+
+test('an install the updater has not done yet waits for his passkey, without a button', () => {
+  const f = buildFeed('owner', updaterInput({ updaterWaits: new Map([[MERGE, 'passkey']]) }))
+  assert.deepEqual(installRow(f), {
+    kind: 'install',
+    title: 'VM 100 updater: install link-pilot#905 — Example install',
+    meta: 'goes through the VM 100 updater: it waits for your passkey approval in its message; the row leaves once the updater reports it installed',
+    url: null,
+    action: null,
+    at: ago(25)
+  })
+  assert.equal(f.stats.waiting, 1)
+})
+
+test('a version the updater put back is not asked again: the row sends him to the runbook', () => {
+  const f = buildFeed('owner', updaterInput({ vmUpdate: vmView({ state: 'put_back', reason: 'check_failed' }), updaterWaits: new Map([[MERGE, 'put_back']]) }))
+  assert.deepEqual(installRow(f), {
+    kind: 'install',
+    title: 'VM 100 updater: install link-pilot#905 — Example install',
+    meta: 'the VM 100 updater put this version back and will not ask for it again; see the runbook',
+    url: runbook,
+    action: 'Runbook',
+    at: ago(25)
+  })
+  assert.doesNotMatch(installRow(f).meta, /passkey/)
+})
+
+test('without an answer from the collector (unknown state, compare not answered) the row is by hand', () => {
+  const cases = [
+    updaterInput({ vmUpdate: { ...vmView(), state: 'unknown' } }),
+    updaterInput({ updaterWaits: new Map() }),
+    // an item that may not go through the updater, even with an answer
+    { ...updaterInput({ updaterWaits: new Map([[MERGE, 'passkey']]) }), snapshot: waitingInput([]).snapshot },
+    // the public feed never takes the live answers
+    updaterInput({ updaterWaits: new Map([[MERGE, 'passkey']]) })
+  ]
+  cases[2].snapshot.repos[1].installs = [install(runbook, { updater: null })]
+  for (const inp of cases.slice(0, 3)) {
+    const row = installRow(buildFeed('owner', inp))
+    assert.equal(row.title, HAND_TITLE)
+    assert.match(row.meta, /post your report starting with "Installed"/)
+    assert.equal(row.action, 'Runbook')
+  }
+  assert.equal(buildFeed('public', cases[3]).stats.waiting, 1)
+})
+
+test('one row for an updater item and a hand item of the same runbook is by hand', () => {
+  const inp = updaterInput({ updaterWaits: new Map([[MERGE, 'passkey']]) })
+  inp.snapshot.repos[1].installs.push(install(runbook, { number: 904, url: 'u4', mergedAt: ago(90) }))
+  assert.equal(installRow(buildFeed('owner', inp)).title, 'Desktop session: install link-pilot#905 and link-pilot#904 by hand — Example install')
 })
 
 test('time since', () => {

@@ -39,8 +39,16 @@ function board(value) {
   return { org, number: Number(number) }
 }
 
+// The VM 100 updater's own service token. Never the exporter's: that token
+// is shared by the hooks and the doorbell, and must not set the update state.
+function vmUpdateClientId(value, exporterClientId) {
+  if (value && value === exporterClientId) throw new Error('VM_UPDATE_SERVICE_CLIENT_ID must be its own service token, not the one in ACCESS_SERVICE_CLIENT_ID')
+  return value
+}
+
 export function loadConfig(env = process.env) {
   const repos = list(env.REPOS)
+  const serviceClientId = env.ACCESS_SERVICE_CLIENT_ID ?? ''
   return {
     port: Number(env.PORT ?? 8080),
     dataDir: env.DATA_DIR ?? '/data',
@@ -93,7 +101,9 @@ export function loadConfig(env = process.env) {
       teamDomain: env.ACCESS_TEAM_DOMAIN ?? '', // e.g. sebaslive.cloudflareaccess.com
       aud: env.ACCESS_AUD ?? '', // the Access application's AUD tag
       ownerEmail: (env.ACCESS_OWNER_EMAIL ?? '').toLowerCase(),
-      serviceClientId: env.ACCESS_SERVICE_CLIENT_ID ?? '' // the exporter's service token
+      serviceClientId, // the exporter's service token
+      // the VM 100 updater's service token; without it nobody can send the update state
+      vmUpdateClientId: vmUpdateClientId(env.VM_UPDATE_SERVICE_CLIENT_ID ?? '', serviceClientId)
     }
   }
 }

@@ -140,3 +140,91 @@ and `rate_limits.seven_day`):
 it out until the session's first answer). Each event replaces the previous
 limits; a window past its `resetsAt` shows as unknown. Only the owner feed
 shows them.
+
+# The VM 100 update state
+
+The VM 100 updater (a root script on the agent VM) installs a few of the
+factory's own scripts only after Sebastiaan approves the exact version with
+his passkey. It tells the desk where that stands, with **its own** service
+token, to:
+
+```
+POST https://ops.sebaslive.xyz/api/agent-desk/ingest/vm-update
+CF-Access-Client-Id: <the updater's service token id>
+CF-Access-Client-Secret: <the updater's service token secret>
+Content-Type: application/json
+```
+
+The state is information only: nothing on the desk can approve, start or
+change an update, and no code, challenge, key, link or commit title is
+kept.
+
+- **Only the updater's token.** The service checks Access's signed token as
+  for the other routes, and accepts it only when it belongs to the service
+  token whose Client ID is in `VM_UPDATE_SERVICE_CLIENT_ID`. Anything else
+  gets 403: the exporter's token (`ACCESS_SERVICE_CLIENT_ID`, shared by the
+  hooks and the doorbell), Sebastiaan, or no token. While
+  `VM_UPDATE_SERVICE_CLIENT_ID` is unset or empty, everyone gets 403; the
+  service never falls back to the exporter's token, and refuses to start
+  when both settings hold the same Client ID.
+- **Only for the update state.** The updater's token gets 403 on `ingest`
+  and `ingest/events`. `ingest/events` knows no kind for the update state
+  (a kind `vm_update` is 400), so the exporter's token can't set it.
+- A body larger than 2 KB, one that isn't JSON, or one with a field missing
+  or with a bad value gets 400 and changes nothing; a good one 202. Fields
+  not in the table are dropped.
+
+```json
+{
+  "version": 1,
+  "state": "waiting",
+  "mode": "install",
+  "requestCommit": "0123456789abcdef0123456789abcdef01234567",
+  "installedCommit": "89abcdef0123456789abcdef0123456789abcdef",
+  "reason": null,
+  "checkedAt": "2026-12-28T08:00:00Z",
+  "sentAt": "2026-12-28T08:00:01Z"
+}
+```
+
+| Field | Rules |
+|---|---|
+| `version` | `1` |
+| `state` | `idle`, `waiting`, `installing`, `installed`, `failed`, `put_back` or `cancelled` |
+| `mode` | `install`, `dry-run` or `test`; `null` only with `idle` |
+| `requestCommit` | 40 lower-case hex characters, or `null` |
+| `installedCommit` | 40 lower-case hex characters, or `null` |
+| `reason` | `null`, or with `failed`, `put_back` or `cancelled` one of `check_failed`, `check_not_started`, `answer_refused`, `expired`, `master_changed`, `unreachable`, `other` |
+| `checkedAt` | UTC with the `Z` (`2026-12-28T08:00:00Z`, a fraction of up to 6 digits allowed): when the updater itself last confirmed this state |
+| `sentAt` | UTC with the `Z`, as `checkedAt` |
+| whole body | at most 2 KB; every field above must be there |
+
+How the desk reads it:
+
+- The latest accepted state is kept in memory; a restart forgets it (the
+  updater sends it again within minutes).
+- Its age is judged by `checkedAt`, the updater's own time, against the
+  desk's clock: older than 5 minutes, or more than 1 minute in the future,
+  is **unknown**, and so is a state that never came. An unknown state is
+  never "installed": it ends no install row.
+- An install item is done through the updater once all five conditions
+  held for it (see "Installs through the updater" in `agent-desk-feed.md`),
+  while the state was believed. The desk then records it (repo, number,
+  merge commit and when) in `/data/updater-installs.json`, written whole
+  to a temporary file of its own and then renamed so a crash never leaves
+  half a file, one save after the other, and treats it as done from then
+  on, also when the state turns unknown later (a restart of the desk,
+  VM 100 down) or the hand-off is older than the comments the desk reads
+  (30 days). A newer hand-off by the bot that doesn't go through the
+  updater (a later install by hand), the label set again, or another merge
+  commit ends the record. Which files a pull request may change for this
+  (no runbook among them) is in `agent-desk-feed.md`. A missing or
+  unreadable file means nothing is recorded; an unreadable one is logged.
+- Only the owner feed shows the state (`vmUpdate`, see
+  `agent-desk-feed.md`). A new state rebuilds and pushes only the owner
+  feed, and so does the moment a state turns unknown: the public feed and
+  stream don't move, so they can't tell when the updater reported. The
+  public count of waiting rows (`stats.waiting`) is built from the recorded
+  installs only, never from the live state: an install the updater did
+  leaves it at the next full rebuild (a poll, a webhook or an agent event),
+  and it doesn't move when the state turns unknown.

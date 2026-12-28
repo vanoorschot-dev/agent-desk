@@ -86,6 +86,11 @@ export function usageReport(over = {}) {
   }
 }
 
+// A good VM 100 update state as the updater sends it, with `over` on top.
+export function vmUpdateBody(over = {}) {
+  return { version: 1, state: 'waiting', mode: 'install', requestCommit: 'a'.repeat(40), installedCommit: 'b'.repeat(40), reason: null, checkedAt: ago(1), sentAt: ago(1), ...over }
+}
+
 // Every key in a feed, at any depth (in objects and in arrays).
 export function keysDeep(value) {
   if (Array.isArray(value)) return value.flatMap(keysDeep)

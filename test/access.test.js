@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createAccessVerifier, isExporter, isOwner } from '../src/access.js'
+import { createAccessVerifier, isExporter, isOwner, isVmUpdater } from '../src/access.js'
 import { NOW, accessKeys, certsFetch, goodClaims } from './helpers.js'
 
 const cfg = { teamDomain: 'team.cloudflareaccess.com', aud: 'aud-1' }
@@ -66,4 +66,13 @@ test('owner and exporter checks', () => {
   assert.equal(isExporter({ common_name: 'client-1.access', email: 'x@y.z' }, 'client-1.access'), false)
   assert.equal(isExporter({ common_name: 'other' }, 'client-1.access'), false)
   assert.equal(isExporter({ common_name: 'client-1.access' }, ''), false)
+})
+
+test('the VM 100 updater check: only its own token, and nobody without the setting', () => {
+  assert.equal(isVmUpdater({ common_name: 'updater-1.access' }, 'updater-1.access'), true)
+  assert.equal(isVmUpdater({ common_name: 'client-1.access' }, 'updater-1.access'), false)
+  assert.equal(isVmUpdater({ common_name: 'updater-1.access', email: 'seb@example.com' }, 'updater-1.access'), false)
+  assert.equal(isVmUpdater({ common_name: '' }, ''), false)
+  assert.equal(isVmUpdater({ common_name: 'updater-1.access' }, ''), false)
+  assert.equal(isVmUpdater(null, 'updater-1.access'), false)
 })

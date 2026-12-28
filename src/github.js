@@ -454,16 +454,27 @@ const MERGE_HERE_LINK = /^https:\/\/github\.com\/vanoorschot-dev\/([A-Za-z0-9_.-
 // "." or ".." segment, and nothing the browser would rewrite.
 const LOOK_FIRST_LINK = /^https:\/\/github\.com\/vanoorschot-dev\/HobbyHub\/actions\/runs\/\d+\/artifacts\/\d+$/
 
+// The pull request on a hand-off's "Merge here:" line, as an item key, and
+// the index of the line above it (READY TO MERGE); null when the line is
+// missing, not where it belongs, or not in its exact form.
+function mergeHereIn(lines) {
+  const ready = lines.findIndex((l) => l.trim())
+  const mergeHere = ready < 0 ? null : lines[ready + 1]?.match(MERGE_HERE_LINE)?.[1].match(MERGE_HERE_LINK)
+  return mergeHere ? { ready, pull: itemKey(`${COMPARE_OWNER}/${mergeHere[1]}`, mergeHere[2]) } : null
+}
+
+// A hand-off's lines, each without its "\r".
+const linesOf = (body) => searchable(body).split('\n').map((l) => l.replace(/\r$/, ''))
+
 // The "Look first" link of a hand-off and the pull request it is for:
 // `{ pull, url }`, `pull` as an item key; null when either line is missing,
 // not where it belongs, or not in its exact form.
 export function lookFirstIn(body) {
-  const lines = searchable(body).split('\n').map((l) => l.replace(/\r$/, ''))
-  const ready = lines.findIndex((l) => l.trim())
-  const mergeHere = lines[ready + 1]?.match(MERGE_HERE_LINE)?.[1].match(MERGE_HERE_LINK)
-  const look = lines[ready + 2]?.match(LOOK_FIRST_LINE)?.[1]
-  if (ready < 0 || !mergeHere || !LOOK_FIRST_LINK.test(look ?? '')) return null
-  return { pull: itemKey(`${COMPARE_OWNER}/${mergeHere[1]}`, mergeHere[2]), url: look }
+  const lines = linesOf(body)
+  const mergeHere = mergeHereIn(lines)
+  const look = mergeHere ? lines[mergeHere.ready + 2]?.match(LOOK_FIRST_LINE)?.[1] : null
+  if (!LOOK_FIRST_LINK.test(look ?? '')) return null
+  return { pull: mergeHere.pull, url: look }
 }
 
 // The "Look first" link for a step: only for the step whose link is the
@@ -682,14 +693,111 @@ const INSTALL_REPORT = /^\s*(?:\*\*)?Installed\b/
 const reportedSince = (comments, labelAt, config) =>
   Boolean(labelAt) && comments.some((c) => sameLogin(c.user?.login, config.ownerLogin) && INSTALL_REPORT.test(String(c.body ?? '')) && Date.parse(c.created_at) > Date.parse(labelAt))
 
+// An install through the VM 100 updater, which installs only after
+// Sebastiaan approves the exact version with his passkey. Everything here is
+// fixed in the desk's code, never read from a hand-off or a repo: the one
+// repo whose changes it installs, and the files a pull request may change
+// for it (the updater's own file, a test of it, or an `.md` file that is no
+// runbook: a runbook can carry a step by hand, so no file whose name starts
+// with "runbook" and nothing in a folder whose name does).
+export const UPDATER_REPO = 'vanoorschot-dev/assistant'
+const UPDATER_FILE = 'projects/agent-factory/results/doorbell/secretary-doorbell'
+const UPDATER_TEST = /^projects\/agent-factory\/results\/doorbell\/test_[^/]*\.py$/
+const INSTALL_BY_UPDATER = 'Install by: updater'
+const RUNBOOK_PART = /(^|\/)runbook/i
+const updaterMayChange = (path) =>
+  typeof path === 'string' && (path === UPDATER_FILE || UPDATER_TEST.test(path) || (path.endsWith('.md') && !RUNBOOK_PART.test(path)))
+
+// Whether a hand-off says the updater installs it: the line directly below
+// its "Install:" line (the one runbookIn reads) is exactly
+// "Install by: updater".
+export function installByUpdaterIn(body) {
+  const lines = linesOf(body)
+  const at = lines.findIndex((l) => INSTALL_LINE.test(l))
+  return at >= 0 && lines[at + 1] === INSTALL_BY_UPDATER
+}
+
+// The number of an issue's pull request, from its hand-off: the one on the
+// "Merge here:" line when that is in the same repo, or else the one merged
+// from the branch of its compare link, when exactly one was. Null otherwise.
+async function handOffPullNumber(gh, base, owner, repo, issueNumber, body, config) {
+  const mergeHere = mergeHereIn(linesOf(body))
+  if (mergeHere) {
+    const [repoKey, number] = mergeHere.pull.split('#')
+    return repoKey === repo.fullName.toLowerCase() ? Number(number) : null
+  }
+  const head = openLinkIn(body, repo, config.assistantLogin, issueNumber)?.head
+  if (!head) return null
+  const pulls = await gh.get(`${base}/pulls?head=${encodeURIComponent(head)}&state=all&per_page=100`, owner)
+  const merged = pulls.filter((pr) => pr.merged_at)
+  return merged.length === 1 ? merged[0].number : null
+}
+
+// The merged pull request of an install item, as GitHub's API gives it: the
+// item itself when it is a pull request; for an issue the one its hand-off
+// names (handOffPullNumber), which must say it closes the issue. Null when
+// it isn't merged or has no merge commit.
+async function mergedPullOf(gh, base, owner, repo, item, handOff, config) {
+  const number = item.pull_request ? item.number : await handOffPullNumber(gh, base, owner, repo, item.number, handOff.body, config)
+  if (!number) return null
+  const pr = await gh.get(`${base}/pulls/${number}`, owner)
+  if (!pr.merged_at || !FULL_SHA.test(pr.merge_commit_sha ?? '')) return null
+  if (!item.pull_request && !closedBy(pr.body, repo).includes(itemKey(repo.fullName, item.number))) return null
+  return pr
+}
+
+// Whether every file a pull request changed, and every file it renamed one
+// from, is one the updater may install. The list comes page by page; one
+// shorter than GitHub's own count (cut off after the pages read, or at
+// GitHub's limit of 3000 files) is refused, as it can't show every file.
+// Docs: https://docs.github.com/rest/pulls/pulls#list-pull-requests-files
+async function onlyUpdaterFiles(gh, base, owner, pr) {
+  const files = await gh.getAll(`${base}/pulls/${pr.number}/files?per_page=100`, owner)
+  if (!Number.isInteger(pr.changed_files) || files.length !== pr.changed_files) return false
+  return files.every((f) => updaterMayChange(f.filename) && (f.previous_filename == null || updaterMayChange(f.previous_filename)))
+}
+
+// `{ mergeCommit }` when an install item may go through the updater: it is
+// in UPDATER_REPO, the bot's newest hand-off on it says "Install by:
+// updater", its merged pull request is found, and that pull request changed
+// only files the updater may install. Null otherwise, also when GitHub
+// doesn't answer (logged): then it is installed by hand. Whether the
+// updater has installed it is checked against the update state (the
+// collector).
+async function updaterInstall(gh, base, owner, repo, item, byBot, config, log) {
+  if (repo.fullName.toLowerCase() !== UPDATER_REPO) return null
+  const handOff = byBot.filter((c) => isHandOff(c.body)).at(-1)
+  if (!handOff || !installByUpdaterIn(handOff.body)) return null
+  try {
+    const pr = await mergedPullOf(gh, base, owner, repo, item, handOff, config)
+    return pr && (await onlyUpdaterFiles(gh, base, owner, pr)) ? { mergeCommit: pr.merge_commit_sha } : null
+  } catch (e) {
+    log.warn(`agent-desk: ${repo.name}#${item.number}: could not check the install through the updater, so by hand: ${e.message}`)
+    return null
+  }
+}
+
+// Whether `laterCommit` contains `commit`: GitHub's compare of
+// `commit...laterCommit` says `ahead` or `identical`. `behind` and
+// `diverged` don't, and neither does anything that isn't a full commit sha.
+// Docs: https://docs.github.com/rest/commits/commits#compare-two-commits
+export async function commitContains(gh, fullName, commit, laterCommit) {
+  if (!FULL_SHA.test(commit ?? '') || !FULL_SHA.test(laterCommit ?? '')) return false
+  const [owner] = fullName.split('/')
+  const compared = await gh.get(`/repos/${fullName}/compare/${commit}...${laterCommit}?per_page=1`, owner)
+  return compared.status === 'ahead' || compared.status === 'identical'
+}
+
 // The items with the install label whose change is in: the install on the VM
 // comes after the merge, so an open one is not his step yet. The runbook step
 // is the "Install:" line in the bot's newest comment that has one. An item
 // leaves this list once Sebastiaan posted his report (reportedSince), or when
 // the label is gone, at the next read. Like a hand-off, the report is only
 // found among the comments read: the newest page of those from the last
-// COMMENT_DAYS days.
-async function readInstalls(gh, base, owner, repo, config, now) {
+// COMMENT_DAYS days; `handOffAt` is null when the hand-off is not among
+// them. `updater` is set when the VM 100 updater may install it
+// (updaterInstall).
+async function readInstalls(gh, base, owner, repo, config, now, log) {
   const labelled = await gh.get(`${base}/issues?state=all&labels=${encodeURIComponent(config.installLabel)}&per_page=100`, owner)
   const items = await Promise.all(
     labelled.filter(changeIsIn).map(async (i) => {
@@ -702,6 +810,7 @@ async function readInstalls(gh, base, owner, repo, config, now) {
       if (reportedSince(comments, labelAt, config)) return null
       const byBot = comments.filter((c) => sameLogin(c.user?.login, config.assistantLogin))
       const withRunbook = byBot.filter((c) => runbookIn(c.body, config)).at(-1)
+      const handOff = byBot.filter((c) => isHandOff(c.body)).at(-1)
       return {
         kind: i.pull_request ? 'pr' : 'issue',
         number: i.number,
@@ -712,8 +821,11 @@ async function readInstalls(gh, base, owner, repo, config, now) {
         mergedAt: i.pull_request?.merged_at ?? i.closed_at ?? null,
         labelAt,
         runbook: withRunbook ? runbookIn(withRunbook.body, config) : null,
-        handedOff: byBot.some((c) => isHandOff(c.body)),
-        blockedBy
+        handedOff: Boolean(handOff),
+        // When the bot's newest hand-off among the comments read was posted.
+        handOffAt: handOff?.created_at ?? null,
+        blockedBy,
+        updater: await updaterInstall(gh, base, owner, repo, i, byBot, config, log)
       }
     })
   )
@@ -752,7 +864,7 @@ async function readPaStatusIssues(gh, base, owner, fullName, config) {
 }
 
 // Everything about one repo the feed needs.
-export async function readRepo(gh, fullName, config, now = Date.now()) {
+export async function readRepo(gh, fullName, config, now = Date.now(), log = console) {
   const [owner, name] = fullName.split('/')
   const since = new Date(now - 7 * DAY).toISOString()
   const base = `/repos/${owner}/${name}`
@@ -812,7 +924,7 @@ export async function readRepo(gh, fullName, config, now = Date.now()) {
   ].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
   const [conversations, installs] = await Promise.all([
     readConversations(gh, base, owner, repo, openPulls, config, now, paIssues),
-    readInstalls(gh, base, owner, repo, config, now)
+    readInstalls(gh, base, owner, repo, config, now, log)
   ])
 
   const mergedPrs = pulls.filter((pr) => pr.merged_at && Date.parse(pr.merged_at) >= now - 7 * DAY)

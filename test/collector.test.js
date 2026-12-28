@@ -3,7 +3,12 @@ import assert from 'node:assert/strict'
 import { createCollector } from '../src/collector.js'
 import { createEventStore } from '../src/events.js'
 import { assertNoPrivateNames } from '../src/feed.js'
-import { NOW, ago, keysDeep, repoResult, testConfig, usageReport } from './helpers.js'
+import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createUpdaterDoneStore } from '../src/updaterdone.js'
+import { createVmUpdateStore, parseVmUpdate } from '../src/vmupdate.js'
+import { NOW, ago, keysDeep, repoResult, testConfig, usageReport, vmUpdateBody } from './helpers.js'
 
 const silent = { warn() {}, error() {}, log() {} }
 const usage = { get: () => null }
@@ -485,4 +490,241 @@ test('a private repo the settings name but that is not watched still counts as p
   assert.equal(pub.thread.title, 'agent-desk#7 · Example earlier change')
   assert.ok(pub.activity.some((a) => a.text === 'pushed 1 commit to agent-desk'))
   assert.throws(() => assertNoPrivateNames({ text: 'see webserver#911' }, c.state.snapshot), /private repo/)
+})
+
+// --- installs through the VM 100 updater ---------------------------------------
+
+const MERGE = 'c'.repeat(40)
+const INSTALLED = 'b'.repeat(40)
+const UPDATER_HAND_OFF = [
+  `READY TO MERGE: ${'a'.repeat(40)} · reviewer APPROVE · security NO BLOCKERS`,
+  'Merge here: https://github.com/vanoorschot-dev/assistant/pull/950',
+  'Install: https://github.com/vanoorschot-dev/assistant/blob/master/docs/runbook.md#step-20',
+  'Install by: updater'
+].join('\n')
+
+// The updater repo with one merged install #901 the updater may do.
+// `compare` is GitHub's status of merge...<later commit>, or an Error, or a
+// function of the later commit giving either; `calls` collects a 'compare'
+// per compare asked; `comments` and `labelAt` (minutes ago) are #901's;
+// `files` are the files its pull request changed.
+function updaterGh(state) {
+  const base = '/repos/vanoorschot-dev/assistant'
+  const routes = [
+    [`${base}/compare/`, (path) => {
+      state.calls.push('compare')
+      const later = path.match(/\.\.\.([0-9a-f]{40})/)[1]
+      const status = typeof state.compare === 'function' ? state.compare(later) : state.compare
+      if (status instanceof Error) throw status
+      return { status }
+    }],
+    [`${base}/issues?state=all&labels=needs-install`, () => [{ number: 901, state: 'closed', title: 'Updater change', html_url: 'u901', created_at: ago(900), closed_at: ago(30) }]],
+    [`${base}/issues/901/comments`, () => state.comments ?? [{ user: { login: 'vanoorschot-assistant' }, body: UPDATER_HAND_OFF, created_at: ago(40) }]],
+    [`${base}/issues/901/events`, () => [{ event: 'labeled', label: { name: 'needs-install' }, created_at: ago(state.labelAt ?? 35) }]],
+    [`${base}/pulls/950/files`, () => state.files ?? [{ filename: 'projects/agent-factory/results/doorbell/secretary-doorbell' }]],
+    [`${base}/pulls/950`, () => ({ number: 950, merged_at: ago(30), merge_commit_sha: MERGE, body: 'Closes #901', changed_files: state.files?.length ?? 1 })],
+    [`${base}/actions/runs`, () => ({ workflow_runs: [] })],
+    [`${base}/`, () => []],
+    [base, () => ({ private: true })]
+  ]
+  const get = async (path) => {
+    const route = routes.find(([prefix]) => path.startsWith(prefix))
+    if (!route) throw new Error(`unexpected ${path}`)
+    return route[1](path)
+  }
+  return { get, getNewest: get, getAll: get }
+}
+
+// A collector of the updater repo whose update state is `update` (a body
+// as the updater sends it), after one run. Its records of installs done
+// are in `dataDir` (in memory without one), read at the start as the
+// service does.
+async function updaterCollector({ compare = 'ahead', update = { state: 'installed', installedCommit: INSTALLED, checkedAt: ago(1) }, onFeeds, dataDir = null, log = logLines(), files } = {}) {
+  const state = { compare, calls: [], files }
+  const vmUpdate = createVmUpdateStore()
+  if (update) vmUpdate.save(parseVmUpdate(JSON.stringify(vmUpdateBody(update))))
+  const updaterDone = createUpdaterDoneStore(dataDir, log)
+  await updaterDone.load()
+  const config = testConfig({ repos: ['vanoorschot-dev/assistant'], gateRepos: [] })
+  const c = createCollector({ config, gh: updaterGh(state), usage, events: createEventStore(), vmUpdate, updaterDone, onFeeds, log })
+  await c.run(NOW)
+  return { c, state, vmUpdate, log }
+}
+const installTitle = (c) => c.state.feeds.owner.waiting.find((w) => w.kind === 'install')?.title.split(' — ')[0] ?? null
+
+test('an install the updater did (the installed commit contains its merge) leaves without his report', async () => {
+  for (const compare of ['ahead', 'identical']) {
+    const { c, state } = await updaterCollector({ compare })
+    assert.equal(installTitle(c), null, compare)
+    assert.deepEqual(state.calls, ['compare'])
+    // the public feed counts it no more either
+    assert.equal(c.state.feeds.public.stats.waiting, 0)
+  }
+})
+
+test('a pull request that also changed a runbook is installed by hand, whatever the update state', async () => {
+  const files = [{ filename: 'projects/agent-factory/results/doorbell/secretary-doorbell' }, { filename: 'projects/x/results/y/runbook.md' }]
+  const { c, state } = await updaterCollector({ files })
+  assert.equal(c.state.snapshot.repos[0].installs[0].updater, null)
+  assert.equal(installTitle(c), 'Desktop session: install assistant#901 by hand')
+  assert.deepEqual(state.calls, [])
+})
+
+test('not contained yet (behind, diverged): the row waits for the updater and his passkey', async () => {
+  for (const compare of ['behind', 'diverged']) {
+    const { c } = await updaterCollector({ compare })
+    assert.equal(installTitle(c), 'VM 100 updater: install assistant#901', compare)
+  }
+})
+
+test('an unknown update state or a compare that fails keeps the hand row', async () => {
+  // never received, too old, too far ahead: GitHub isn't even asked
+  for (const update of [null, { state: 'installed', installedCommit: INSTALLED, checkedAt: ago(6) }, { state: 'installed', installedCommit: INSTALLED, checkedAt: new Date(NOW + 2 * 60_000).toISOString() }]) {
+    const { c, state } = await updaterCollector({ update })
+    assert.equal(c.state.feeds.owner.vmUpdate.state, 'unknown')
+    assert.equal(installTitle(c), 'Desktop session: install assistant#901 by hand')
+    assert.deepEqual(state.calls, [])
+  }
+  // no installed commit to compare with
+  assert.equal(installTitle((await updaterCollector({ update: { state: 'idle', mode: null, installedCommit: null } })).c), 'Desktop session: install assistant#901 by hand')
+  // GitHub fails: unknown, so by hand, and asked again at the next run
+  const { c, state } = await updaterCollector({ compare: new Error('GitHub answered 502') })
+  assert.equal(installTitle(c), 'Desktop session: install assistant#901 by hand')
+  state.compare = 'ahead'
+  await c.run(NOW)
+  assert.equal(installTitle(c), null)
+  assert.deepEqual(state.calls, ['compare', 'compare'])
+})
+
+test('a new update state compares once, then pushes only the owner feed', async () => {
+  const pushed = []
+  const { c, state, vmUpdate } = await updaterCollector({ compare: 'behind', onFeeds: (feeds, options) => pushed.push(Boolean(options?.ownerOnly)) })
+  assert.equal(installTitle(c), 'VM 100 updater: install assistant#901')
+  const publicBefore = c.state.feeds.public
+  // the updater installed a newer commit
+  state.compare = 'ahead'
+  vmUpdate.save(parseVmUpdate(JSON.stringify(vmUpdateBody({ state: 'installed', installedCommit: 'd'.repeat(40), checkedAt: ago(0) }))))
+  await c.vmUpdateArrived(NOW)
+  assert.equal(installTitle(c), null)
+  assert.equal(c.state.feeds.owner.vmUpdate.state, 'installed')
+  assert.equal(c.state.feeds.public, publicBefore)
+  assert.deepEqual(pushed, [false, true])
+  // the same state again asks GitHub nothing new: the install is recorded
+  await c.vmUpdateArrived(NOW)
+  assert.deepEqual(state.calls, ['compare', 'compare'])
+})
+
+const LATER = 6 * 60_000
+
+test('an install the updater did stays done when the state turns unknown', async () => {
+  const { c } = await updaterCollector()
+  assert.equal(installTitle(c), null)
+  const publicCount = c.state.feeds.public.stats.waiting
+  c.rebuildOwner(NOW + LATER)
+  assert.equal(c.state.feeds.owner.vmUpdate.state, 'unknown')
+  assert.equal(installTitle(c), null)
+  await c.run(NOW + LATER)
+  assert.equal(installTitle(c), null)
+  assert.equal(c.state.feeds.public.stats.waiting, publicCount)
+})
+
+test("an install the updater did stays done when the bot's hand-off is older than the comments read", async () => {
+  const { c, state } = await updaterCollector()
+  // after 30 days the hand-off is no longer among the comments read
+  state.comments = []
+  await c.run(NOW)
+  assert.equal(c.state.snapshot.repos[0].installs[0].updater, null)
+  assert.equal(installTitle(c), null)
+})
+
+test('the record of an install the updater did survives a restart of the desk', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'done-'))
+  await updaterCollector({ dataDir })
+  // the restarted desk has no update state yet, and GitHub isn't asked
+  const { c, state } = await updaterCollector({ dataDir, update: null })
+  assert.equal(c.state.feeds.owner.vmUpdate.state, 'unknown')
+  assert.equal(installTitle(c), null)
+  assert.deepEqual(state.calls, [])
+  assert.deepEqual(JSON.parse(await readFile(join(dataDir, 'updater-installs.json'), 'utf8')).items, [{ repo: 'vanoorschot-dev/assistant', number: 901, mergeCommit: MERGE, at: new Date(NOW).toISOString() }])
+})
+
+test('two records saved at once both reach the file, without a temporary file left', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'done-'))
+  const store = createUpdaterDoneStore(dataDir)
+  await Promise.all([
+    store.record([{ repo: 'vanoorschot-dev/assistant', number: 901, mergeCommit: MERGE }], NOW),
+    store.record([{ repo: 'vanoorschot-dev/assistant', number: 902, mergeCommit: INSTALLED }], NOW)
+  ])
+  const restarted = createUpdaterDoneStore(dataDir)
+  await restarted.load()
+  assert.equal(restarted.isDone('vanoorschot-dev/assistant', { number: 901, updater: null }), true)
+  assert.equal(restarted.isDone('vanoorschot-dev/assistant', { number: 902, updater: null }), true)
+  assert.deepEqual(await readdir(dataDir), ['updater-installs.json'])
+})
+
+test('a missing or unreadable record file means nothing recorded: the hand row as before', async () => {
+  const missing = await mkdtemp(join(tmpdir(), 'done-'))
+  const first = await updaterCollector({ dataDir: missing, update: null })
+  assert.equal(installTitle(first.c), 'Desktop session: install assistant#901 by hand')
+  assert.deepEqual(first.log.lines, [])
+
+  const corrupt = await mkdtemp(join(tmpdir(), 'done-'))
+  await writeFile(join(corrupt, 'updater-installs.json'), '{"items": [')
+  const second = await updaterCollector({ dataDir: corrupt, update: null })
+  assert.equal(installTitle(second.c), 'Desktop session: install assistant#901 by hand')
+  assert.match(second.log.lines.join('\n'), /updater-installs\.json unreadable, nothing recorded/)
+
+  // records that aren't records don't count either
+  const odd = await mkdtemp(join(tmpdir(), 'done-'))
+  await writeFile(join(odd, 'updater-installs.json'), JSON.stringify({ version: 1, items: [{ repo: 'vanoorschot-dev/assistant', number: '901', mergeCommit: MERGE, at: ago(1) }, null] }))
+  assert.equal(installTitle((await updaterCollector({ dataDir: odd, update: null })).c), 'Desktop session: install assistant#901 by hand')
+})
+
+test('the install label set again after the record brings the row back by hand', async () => {
+  const { c, state } = await updaterCollector()
+  assert.equal(installTitle(c), null)
+  state.labelAt = -10 // ten minutes after the record
+  await c.run(NOW + LATER)
+  assert.equal(installTitle(c), 'Desktop session: install assistant#901 by hand')
+})
+
+test('a newer hand-off by hand after the record brings the row back by hand; one through the updater does not', async () => {
+  const { c, state } = await updaterCollector()
+  assert.equal(installTitle(c), null)
+  const first = { user: { login: 'vanoorschot-assistant' }, body: UPDATER_HAND_OFF, created_at: ago(40) }
+  // the issue reopened, a second change merged, handed off five minutes after the record; the label is unchanged
+  const byHand = UPDATER_HAND_OFF.replace('\nInstall by: updater', '')
+  state.comments = [first, { user: { login: 'vanoorschot-assistant' }, body: byHand, created_at: ago(-5) }]
+  await c.run(NOW + LATER)
+  assert.equal(c.state.snapshot.repos[0].installs[0].updater, null)
+  assert.equal(installTitle(c), 'Desktop session: install assistant#901 by hand')
+  // the same newer hand-off through the updater, for the recorded merge: still done
+  state.comments = [first, { ...first, created_at: ago(-5) }]
+  await c.run(NOW + LATER)
+  assert.equal(installTitle(c), null)
+})
+
+test('the public count does not change when the update state turns unknown', async () => {
+  const { c } = await updaterCollector({ compare: 'behind' })
+  assert.equal(installTitle(c), 'VM 100 updater: install assistant#901')
+  assert.equal(c.state.feeds.public.stats.waiting, 1)
+  c.rebuild(NOW + LATER)
+  assert.equal(installTitle(c), 'Desktop session: install assistant#901 by hand')
+  assert.equal(c.state.feeds.public.stats.waiting, 1)
+})
+
+test('a put back version: the row says the updater will not ask again, only when its request held the merge', async () => {
+  const REQUEST = 'e'.repeat(40)
+  const putBack = { state: 'put_back', reason: 'check_failed', requestCommit: REQUEST, installedCommit: INSTALLED, checkedAt: ago(1) }
+  const meta = (c) => c.state.feeds.owner.waiting.find((w) => w.kind === 'install').meta
+  // the request held this merge commit, the installed commit doesn't
+  const held = await updaterCollector({ update: putBack, compare: (later) => (later === REQUEST ? 'ahead' : 'behind') })
+  assert.equal(meta(held.c), 'the VM 100 updater put this version back and will not ask for it again; see the runbook')
+  // a request without it: still waits for his passkey
+  const other = await updaterCollector({ update: putBack, compare: 'behind' })
+  assert.match(meta(other.c), /waits for your passkey approval/)
+  // the same commits in another state: no request is compared
+  const waiting = await updaterCollector({ update: { ...putBack, state: 'waiting', reason: null }, compare: (later) => (later === REQUEST ? 'ahead' : 'behind') })
+  assert.match(meta(waiting.c), /waits for your passkey approval/)
+  assert.deepEqual(waiting.state.calls, ['compare'])
 })

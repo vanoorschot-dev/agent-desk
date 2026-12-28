@@ -42,6 +42,18 @@ test('each connection gets its own feed on every change', () => {
   stream.closeAll()
 })
 
+test('a change only the owner feed shows sends the public connections nothing', () => {
+  const stream = createFeedStream()
+  const pub = connection()
+  const own = connection()
+  stream.open(pub.req, pub.res, { owner: false, feeds })
+  stream.open(own.req, own.res, { owner: true, expiresAt: Date.now() + 60_000, feeds })
+  stream.broadcast({ owner: { viewer: 'owner', n: 2 }, public: { viewer: 'public', n: 2 } }, { ownerOnly: true })
+  assert.deepEqual(pub.res.written, ['event: feed\ndata: {"viewer":"public"}\n\n'])
+  assert.deepEqual(own.res.written, ['event: feed\ndata: {"viewer":"owner"}\n\n', 'event: feed\ndata: {"viewer":"owner","n":2}\n\n'])
+  stream.closeAll()
+})
+
 test('pings every 25 s keep a quiet connection open, and stop with the last viewer', (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] })
   const stream = createFeedStream()
