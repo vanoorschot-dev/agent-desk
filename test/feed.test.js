@@ -777,10 +777,10 @@ test('the update state block: each state its look and text', () => {
   assert.deepEqual(lookAndText(vmView({ state: 'idle', mode: null, requestCommit: null })), ['quiet', null, 'VM 100 update: nothing waiting'])
   assert.deepEqual(lookAndText(vmView()), ['amber', null, waitingText])
   assert.deepEqual(lookAndText(vmView({ state: 'installing' })), ['neutral', null, 'VM 100 update: installing'])
-  assert.deepEqual(lookAndText(vmView({ state: 'installed', installedCommit: REQUEST })), ['quiet', null, 'VM 100 update: installed aaaaaaa (as of 12:59)'])
+  assert.deepEqual(lookAndText(vmView({ state: 'installed', installedCommit: REQUEST })), ['quiet', null, 'VM 100 update: installed aaaaaaa (checked 12:59)'])
   assert.deepEqual(lookAndText(vmView({ state: 'failed', reason: 'check_failed' })), ['red', null, 'VM 100 update failed: the checks failed'])
   assert.deepEqual(lookAndText(vmView({ state: 'put_back', reason: 'master_changed' })), ['red', null, 'VM 100 update put back: master changed in the meantime'])
-  assert.deepEqual(lookAndText(vmView({ state: 'cancelled', reason: 'expired' })), ['quiet', null, 'VM 100 update cancelled: the request expired (12:59)'])
+  assert.deepEqual(lookAndText(vmView({ state: 'cancelled', reason: 'expired' })), ['quiet', null, 'VM 100 update cancelled: the request expired (checked 12:59)'])
   assert.deepEqual(lookAndText(vmView({ state: 'failed' })), ['red', null, 'VM 100 update failed: no reason given'])
   assert.deepEqual(vmBlock(vmView()), {
     state: 'waiting',
@@ -832,7 +832,7 @@ test('the public feed has nothing of the update state, not even an empty field',
   assert.equal(keysDeep(startingFeed(NOW)).includes('vmUpdate'), false)
 })
 
-// An install item the updater may do, merged as `merge`.
+// An install item the updater may do, merged as `MERGE`, in link-pilot#905.
 const MERGE = 'c'.repeat(40)
 const updaterInput = (over = {}) => {
   const inp = waitingInput([])
@@ -841,17 +841,27 @@ const updaterInput = (over = {}) => {
 }
 const installRow = (f) => f.waiting.find((w) => w.kind === 'install') ?? null
 const HAND_TITLE = 'Desktop session: install link-pilot#905 by hand — Example install'
+const recordedDone = (fullName, item) => fullName === 'vanoorschot-dev/link-pilot' && item.number === 905
 
-test('an install the updater did leaves its row without his report', () => {
-  const inp = updaterInput({ comparedMerges: new Map([[MERGE, true]]) })
-  const f = buildFeed('owner', inp)
-  assert.equal(installRow(f), null)
-  assert.equal(f.stats.waiting, 0)
-  assert.equal(buildFeed('public', inp).stats.waiting, 0)
+test('an install recorded as done through the updater leaves its row, whatever the live state', () => {
+  for (const vmUpdate of [vmView({ state: 'installed' }), vmView({ state: 'unknown' })]) {
+    const inp = updaterInput({ vmUpdate, isUpdaterDone: recordedDone })
+    const f = buildFeed('owner', inp)
+    assert.equal(installRow(f), null)
+    assert.equal(f.stats.waiting, 0)
+    assert.equal(buildFeed('public', inp).stats.waiting, 0)
+  }
+})
+
+test('the public count comes from the records only, never from the live state', () => {
+  const live = updaterInput({ updaterWaits: new Map([[MERGE, 'passkey']]) })
+  const unknown = updaterInput({ vmUpdate: vmView({ state: 'unknown' }), updaterWaits: new Map() })
+  assert.equal(buildFeed('public', live).stats.waiting, buildFeed('public', unknown).stats.waiting)
+  assert.equal(buildFeed('public', live).stats.waiting, 1)
 })
 
 test('an install the updater has not done yet waits for his passkey, without a button', () => {
-  const f = buildFeed('owner', updaterInput({ comparedMerges: new Map([[MERGE, false]]) }))
+  const f = buildFeed('owner', updaterInput({ updaterWaits: new Map([[MERGE, 'passkey']]) }))
   assert.deepEqual(installRow(f), {
     kind: 'install',
     title: 'VM 100 updater: install link-pilot#905 — Example install',
@@ -863,25 +873,40 @@ test('an install the updater has not done yet waits for his passkey, without a b
   assert.equal(f.stats.waiting, 1)
 })
 
-test('an unknown state, or a compare GitHub did not answer, keeps the hand row and his report', () => {
+test('a version the updater put back is not asked again: the row sends him to the runbook', () => {
+  const f = buildFeed('owner', updaterInput({ vmUpdate: vmView({ state: 'put_back', reason: 'check_failed' }), updaterWaits: new Map([[MERGE, 'put_back']]) }))
+  assert.deepEqual(installRow(f), {
+    kind: 'install',
+    title: 'VM 100 updater: install link-pilot#905 — Example install',
+    meta: 'the VM 100 updater put this version back and will not ask for it again; see the runbook',
+    url: runbook,
+    action: 'Runbook',
+    at: ago(25)
+  })
+  assert.doesNotMatch(installRow(f).meta, /passkey/)
+})
+
+test('without an answer from the collector (unknown state, compare not answered) the row is by hand', () => {
   const cases = [
-    // the collector gives no answers while the state is unknown; even if it did, they don't count
-    updaterInput({ vmUpdate: { ...vmView(), state: 'unknown' }, comparedMerges: new Map([[MERGE, true]]) }),
-    updaterInput({ comparedMerges: new Map() }),
-    // an item that may not go through the updater
-    { ...updaterInput({ comparedMerges: new Map([[MERGE, true]]) }), snapshot: waitingInput([]).snapshot }
+    updaterInput({ vmUpdate: { ...vmView(), state: 'unknown' } }),
+    updaterInput({ updaterWaits: new Map() }),
+    // an item that may not go through the updater, even with an answer
+    { ...updaterInput({ updaterWaits: new Map([[MERGE, 'passkey']]) }), snapshot: waitingInput([]).snapshot },
+    // the public feed never takes the live answers
+    updaterInput({ updaterWaits: new Map([[MERGE, 'passkey']]) })
   ]
   cases[2].snapshot.repos[1].installs = [install(runbook, { updater: null })]
-  for (const inp of cases) {
+  for (const inp of cases.slice(0, 3)) {
     const row = installRow(buildFeed('owner', inp))
     assert.equal(row.title, HAND_TITLE)
     assert.match(row.meta, /post your report starting with "Installed"/)
     assert.equal(row.action, 'Runbook')
   }
+  assert.equal(buildFeed('public', cases[3]).stats.waiting, 1)
 })
 
 test('one row for an updater item and a hand item of the same runbook is by hand', () => {
-  const inp = updaterInput({ comparedMerges: new Map([[MERGE, false]]) })
+  const inp = updaterInput({ updaterWaits: new Map([[MERGE, 'passkey']]) })
   inp.snapshot.repos[1].installs.push(install(runbook, { number: 904, url: 'u4', mergedAt: ago(90) }))
   assert.equal(installRow(buildFeed('owner', inp)).title, 'Desktop session: install link-pilot#905 and link-pilot#904 by hand — Example install')
 })

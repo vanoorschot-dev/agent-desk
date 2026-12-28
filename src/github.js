@@ -757,16 +757,18 @@ async function onlyUpdaterFiles(gh, base, owner, pr) {
 // in UPDATER_REPO, the bot's newest hand-off on it says "Install by:
 // updater", its merged pull request is found, and that pull request changed
 // only files the updater may install. Null otherwise, also when GitHub
-// doesn't answer: then it is installed by hand. Whether the updater has
-// installed it is checked against the update state (the collector).
-async function updaterInstall(gh, base, owner, repo, item, byBot, config) {
+// doesn't answer (logged): then it is installed by hand. Whether the
+// updater has installed it is checked against the update state (the
+// collector).
+async function updaterInstall(gh, base, owner, repo, item, byBot, config, log) {
   if (repo.fullName.toLowerCase() !== UPDATER_REPO) return null
   const handOff = byBot.filter((c) => isHandOff(c.body)).at(-1)
   if (!handOff || !installByUpdaterIn(handOff.body)) return null
   try {
     const pr = await mergedPullOf(gh, base, owner, repo, item, handOff, config)
     return pr && (await onlyUpdaterFiles(gh, base, owner, pr)) ? { mergeCommit: pr.merge_commit_sha } : null
-  } catch {
+  } catch (e) {
+    log.warn(`agent-desk: ${repo.name}#${item.number}: could not check the install through the updater, so by hand: ${e.message}`)
     return null
   }
 }
@@ -790,7 +792,7 @@ export async function commitContains(gh, fullName, commit, laterCommit) {
 // found among the comments read: the newest page of those from the last
 // COMMENT_DAYS days. `updater` is set when the VM 100 updater may install it
 // (updaterInstall).
-async function readInstalls(gh, base, owner, repo, config, now) {
+async function readInstalls(gh, base, owner, repo, config, now, log) {
   const labelled = await gh.get(`${base}/issues?state=all&labels=${encodeURIComponent(config.installLabel)}&per_page=100`, owner)
   const items = await Promise.all(
     labelled.filter(changeIsIn).map(async (i) => {
@@ -815,7 +817,7 @@ async function readInstalls(gh, base, owner, repo, config, now) {
         runbook: withRunbook ? runbookIn(withRunbook.body, config) : null,
         handedOff: byBot.some((c) => isHandOff(c.body)),
         blockedBy,
-        updater: await updaterInstall(gh, base, owner, repo, i, byBot, config)
+        updater: await updaterInstall(gh, base, owner, repo, i, byBot, config, log)
       }
     })
   )
@@ -854,7 +856,7 @@ async function readPaStatusIssues(gh, base, owner, fullName, config) {
 }
 
 // Everything about one repo the feed needs.
-export async function readRepo(gh, fullName, config, now = Date.now()) {
+export async function readRepo(gh, fullName, config, now = Date.now(), log = console) {
   const [owner, name] = fullName.split('/')
   const since = new Date(now - 7 * DAY).toISOString()
   const base = `/repos/${owner}/${name}`
@@ -914,7 +916,7 @@ export async function readRepo(gh, fullName, config, now = Date.now()) {
   ].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
   const [conversations, installs] = await Promise.all([
     readConversations(gh, base, owner, repo, openPulls, config, now, paIssues),
-    readInstalls(gh, base, owner, repo, config, now)
+    readInstalls(gh, base, owner, repo, config, now, log)
   ])
 
   const mergedPrs = pulls.filter((pr) => pr.merged_at && Date.parse(pr.merged_at) >= now - 7 * DAY)

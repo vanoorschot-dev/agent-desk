@@ -17,6 +17,7 @@ import { createUsageStore, parseUsageReport } from './usage.js'
 import { createEventStore, parseAgentEvent } from './events.js'
 import { createCollector } from './collector.js'
 import { createFeedStream } from './stream.js'
+import { createUpdaterDoneStore } from './updaterdone.js'
 import { createVmUpdateStore, parseVmUpdate } from './vmupdate.js'
 import { isSignedBy, movesSteps, repoToRefresh } from './webhook.js'
 
@@ -194,6 +195,8 @@ export async function start(config = loadConfig()) {
   await usage.load()
   const events = createEventStore()
   const vmUpdate = createVmUpdateStore()
+  const updaterDone = createUpdaterDoneStore(config.dataDir)
+  await updaterDone.load()
   const stream = createFeedStream()
   const gh = createGitHub(config)
 
@@ -201,7 +204,7 @@ export async function start(config = loadConfig()) {
     stream.broadcast(feeds, options)
     updates.schedule()
   }
-  const collector = createCollector({ config, gh, usage, events, vmUpdate, onFeeds })
+  const collector = createCollector({ config, gh, usage, events, vmUpdate, updaterDone, onFeeds })
   const updates = createUpdateTimer(collector)
   const verifyAccessJwt = createAccessVerifier(config.access)
 

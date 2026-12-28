@@ -1203,8 +1203,8 @@ const updaterFiles = [{ filename: UPDATER_FILE }, { filename: 'docs/decisions.md
 // readRepo of one repo with one merged install item #901 (an issue, unless
 // `item` says otherwise), whose comments are `comments`; `pr`, `files` and
 // `pulls` are what GitHub answers for its pull request (an Error: GitHub
-// fails). Returns the item's `updater`.
-async function updaterOf({ fullName = 'vanoorschot-dev/assistant', item = {}, comments = [byBot(updaterHandOff(), 40)], pr = mergedPr(), files = updaterFiles, pulls = [] } = {}) {
+// fails); `warnings` collects what is logged. Returns the item's `updater`.
+async function updaterOf({ fullName = 'vanoorschot-dev/assistant', item = {}, comments = [byBot(updaterHandOff(), 40)], pr = mergedPr(), files = updaterFiles, pulls = [], warnings = [] } = {}) {
   const base = `/repos/${fullName}`
   const answer = (value) => () => {
     if (value instanceof Error) throw value
@@ -1223,7 +1223,7 @@ async function updaterOf({ fullName = 'vanoorschot-dev/assistant', item = {}, co
     [`${base}/`, []],
     [base, { private: true }]
   ])
-  const r = await readRepo(gh, fullName, cfg, NOW)
+  const r = await readRepo(gh, fullName, cfg, NOW, { warn: (m) => warnings.push(m) })
   return r.installs[0].updater
 }
 
@@ -1277,6 +1277,14 @@ test('condition 3: the merged pull request and its merge commit, from GitHub', a
     'no pull request named': { comments: [byBot(updaterHandOff([`Install: ${UPDATER_RUNBOOK}`, 'Install by: updater']))] }
   }
   for (const [name, over] of Object.entries(cases)) assert.equal(await updaterOf(over), null, name)
+  // a failed read is logged with the item and GitHub's answer, nothing more
+  const warnings = []
+  await updaterOf({ pr: new Error('GitHub /repos/vanoorschot-dev/assistant/pulls/950 answered 502'), warnings })
+  assert.deepEqual(warnings, ['agent-desk: assistant#901: could not check the install through the updater, so by hand: GitHub /repos/vanoorschot-dev/assistant/pulls/950 answered 502'])
+  // a check that simply fails is no error and logs nothing
+  const quiet = []
+  await updaterOf({ pr: mergedPr({ merged_at: null }), warnings: quiet })
+  assert.deepEqual(quiet, [])
 })
 
 test('condition 4: the pull request changed only files the updater may install', async () => {
